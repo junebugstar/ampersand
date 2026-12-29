@@ -1,0 +1,6 @@
+{
+  "name": "Sylvan Press",
+  "description": "A privacy-first local article cleaner, editor, annotator, and clean PDF print studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
