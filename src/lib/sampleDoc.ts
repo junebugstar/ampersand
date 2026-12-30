@@ -31,7 +31,7 @@ export function createSampleDocument(): DocumentRecord {
       {
         id: 'smp-img1',
         type: 'image',
-        src: '/src/assets/images/sample_botanical_herbarium_1798572893682.jpg',
+        src: './src/assets/images/sample_botanical_herbarium_1798572893682.jpg',
         alt: 'Pressed woodland fern fronds and lichen specimens arranged on cotton rag paper beside a wooden frame and notebook.',
         caption: 'Figure 1. Woodland fern and lichen study arranged on cotton rag paper under diffused north window light.',
       },
@@ -72,7 +72,7 @@ export function createSampleDocument(): DocumentRecord {
       {
         id: 'smp-img2',
         type: 'image',
-        src: '/src/assets/images/sample_printing_press_1798572893275.jpg',
+        src: './src/assets/images/sample_printing_press_1798572893275.jpg',
         alt: 'Vintage wooden letterpress blocks, an open linen-bound notebook, and a brass ruler resting on a dark slate table.',
         caption: 'Figure 2. Proportional rulers and hand-bound signatures guide consistent measure and line spacing.',
       },

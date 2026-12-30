@@ -2,7 +2,7 @@ const { FusesPlugin } = require('@electron-forge/plugin-fuses');
 const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 
 module.exports = {
-packagerConfig: {
+  packagerConfig: {
     asar: true,
     icon: './assets/icon',
   },
@@ -11,9 +11,9 @@ packagerConfig: {
     {
       name: '@electron-forge/maker-zip',
       platforms: ['darwin'],
-      }, 
-    ],
-    publishers: [
+    },
+  ],
+  publishers: [
     {
       name: '@electron-forge/publisher-github',
       config: {
@@ -28,13 +28,10 @@ packagerConfig: {
     },
   ],
   plugins: [
-    // add plugins here
     {
       name: '@electron-forge/plugin-auto-unpack-natives',
       config: {},
     },
-    // Fuses are used to enable/disable various Electron functionality
-    // at package time, before code signing the application
     new FusesPlugin({
       version: FuseVersion.V1,
       [FuseV1Options.RunAsNode]: false,

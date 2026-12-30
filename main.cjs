@@ -1,6 +1,7 @@
 const { app, BrowserWindow } = require('electron');
 const path = require('path');
 const { updateElectronApp } = require('update-electron-app');
+
 updateElectronApp();
 
 function createWindow() {
@@ -9,12 +10,11 @@ function createWindow() {
     height: 800,
     webPreferences: {
       nodeIntegration: false,
-      contextIsolation: true
-    }
+      contextIsolation: true,
+    },
   });
 
-  // Load the index.html from your copied repo files
-  win.loadFile(path.join(__dirname, 'app/dist/index.html'));
+  win.loadFile(path.join(__dirname, 'dist', 'index.html'));
 }
 
 app.whenReady().then(() => {

@@ -6,7 +6,22 @@ import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import rateLimit from 'express-rate-limit';
 import type { Request, Response } from 'express';
+
+const fallbackLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const fetchLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -305,7 +320,7 @@ async function createServer() {
   app.use(express.json({ limit: '16kb' }));
 
   // Stateless local URL fetch endpoint — no logging, no cookies, no storage
-  app.post('/api/fetch', async (req: Request, res: Response) => {
+  app.post('/api/fetch', fetchLimiter, async (req: Request, res: Response) => {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
     if (!rawUrl) {
       res.status(400).json({ error: 'Please enter a web address to fetch.' });
@@ -402,7 +417,7 @@ export class ErrorOverlay extends HTMLElement {}
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
       app.use(express.static(distPath));
-      app.use((req, res, next) => {
+      app.use(fallbackLimiter, (req, res, next) => {
         if (req.method === 'GET' && !req.path.startsWith('/api/')) {
           res.sendFile(path.join(distPath, 'index.html'));
         } else {
