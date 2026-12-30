@@ -202,7 +202,7 @@ function extractMetadata(doc: Document, sourceUrl: string): DocumentMetadata {
     showDate: Boolean(publishedDate),
     showSourceUrl: Boolean(sourceUrl),
     showCustomHeader: false,
-    showCustomFooter: true,
+    showCustomFooter: false,
   };
 }
 
@@ -713,7 +713,7 @@ export function parseMarkdownOrTextToDocument(
       showDate: true,
       showSourceUrl: false,
       showCustomHeader: false,
-      showCustomFooter: true,
+      showCustomFooter: false,
     },
     blocks,
     highlights: [],

@@ -20,7 +20,7 @@ export function createSampleDocument(): DocumentRecord {
       showDate: true,
       showSourceUrl: false,
       showCustomHeader: true,
-      showCustomFooter: true,
+      showCustomFooter: false,
     },
     blocks: [
       {
