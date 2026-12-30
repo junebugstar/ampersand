@@ -53,7 +53,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "autoprefixer": "^10.4.21",
     "electron": "^45.8.2",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
@@ -64,7 +64,6 @@
   },
   "allowScripts": {
     "electron-winstaller": false,
-    "esbuild@0.25.12": true,
     "esbuild@0.28.2": true
   }
 }
