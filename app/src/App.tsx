@@ -10,6 +10,7 @@ import {
   looksLikeHtml,
   parseMarkdownOrTextToDocument,
 } from './lib/cleaner.ts';
+import { exportDocumentToPdf, sanitizePdfBasename } from './lib/pdfExport.ts';
 import { createSampleDocument } from './lib/sampleDoc.ts';
 import {
   clearRecentDocs,
@@ -59,6 +60,7 @@ export default function App() {
   const [toolMode, setToolMode] = useState<ToolMode>('delete');
   const [activeHighlightColor, setActiveHighlightColor] = useState<HighlightColor>('moss');
   const [loading, setLoading] = useState(false);
+  const [savingPdf, setSavingPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
@@ -168,11 +170,45 @@ export default function App() {
     showToast('All removed sections restored.');
   }, [mutateDoc, showToast]);
 
-  const handlePrint = useCallback(() => {
-    if (!doc) return;
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
+const handleSavePdf = useCallback(async () => {
+  if (!doc || savingPdf) return;
+  if (document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur();
+  }
+  setSavingPdf(true);
+  try {
+    const filename = await exportDocumentToPdf(doc, settings);
+    showToast(`Saved ${filename}`);
+  } catch {
+    showToast('Could not generate PDF. Try using Print and selecting Save as PDF.');
+  } finally {
+    setSavingPdf(false);
+  }
+}, [doc, savingPdf, settings, showToast]);
+
+const handlePrint = useCallback(() => {
+  if (!doc) return;
+  if (document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur();
+  }
+  const previousTitle = document.title;
+  const printTitle = sanitizePdfBasename(doc.metadata.title);
+  document.title = printTitle;
+
+  let restored = false;
+  const restoreTitle = () => {
+    if (restored) return;
+    restored = true;
+    document.title = previousTitle;
+    window.removeEventListener('afterprint', restoreTitle);
+  };
+
+  window.addEventListener('afterprint', restoreTitle, { once: true });
+  window.setTimeout(() => {
+    window.print();
+    window.setTimeout(restoreTitle, 1500);
+  }, 60);
+}, [doc]);
     window.setTimeout(() => {
       window.print();
     }, 60);
@@ -189,7 +225,13 @@ export default function App() {
             target.tagName === 'SELECT' ||
             target.isContentEditable)
       );
-
+if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      if (doc) {
+        e.preventDefault();
+        void handleSavePdf();
+      }
+      return;
+    }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'p') {
         if (doc) {
           e.preventDefault();
@@ -219,7 +261,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [doc, handlePrint, handleRedo, handleUndo]);
+}, [doc, handlePrint, handleRedo, handleSavePdf, handleUndo]);
 
   const handleFetchUrl = useCallback(
     async (rawUrl: string) => {
@@ -902,21 +944,23 @@ export default function App() {
       className="flex min-h-screen flex-col"
       style={{ backgroundColor: 'var(--background)' }}
     >
-      <TopBar
-        hasDocument={Boolean(doc)}
-        onNewDocument={() => {
-          setDoc(null);
-          setError(null);
-          setMobileControlsOpen(false);
-        }}
-        onLoadSample={handleLoadSample}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        onPrint={handlePrint}
-        onToggleMobileControls={
-          doc ? () => setMobileControlsOpen((prev) => !prev) : undefined
-        }
-        mobileControlsOpen={mobileControlsOpen}
-      />
+     <TopBar
+      hasDocument={Boolean(doc)}
+      savingPdf={savingPdf}
+      onNewDocument={() => {
+        setDoc(null);
+        setError(null);
+        setMobileControlsOpen(false);
+      }}
+      onLoadSample={handleLoadSample}
+      onOpenShortcuts={() => setShortcutsOpen(true)}
+      onSavePdf={() => void handleSavePdf()}
+      onPrint={handlePrint}
+      onToggleMobileControls={
+        doc ? () => setMobileControlsOpen((prev) => !prev) : undefined
+      }
+      mobileControlsOpen={mobileControlsOpen}
+    />
 
       {!doc ? (
         <main className="flex-1">

@@ -14,8 +14,8 @@ const SHORTCUT_ITEMS = [
   { keys: 'Shift / Ctrl + Click', action: 'Select multiple blocks in Format mode' },
   { keys: 'Ctrl / Cmd + Z', action: 'Undo last change' },
   { keys: 'Ctrl / Cmd + Shift + Z', action: 'Redo change' },
-  { keys: 'Ctrl / Cmd + P', action: 'Open Print / Save PDF dialog' },
-  { keys: 'Esc', action: 'Close popover or finish editing text' },
+{ keys: 'Ctrl / Cmd + S', action: 'Save PDF directly (no print dialog)' },
+  { keys: 'Ctrl / Cmd + P', action: 'Open Print dialog' },  { keys: 'Esc', action: 'Close popover or finish editing text' },
 ];
 
 export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
