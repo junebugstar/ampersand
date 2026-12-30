@@ -1,7 +1,8 @@
 {
   "name": "ampersand",
-  "private": true,
-  "version": "0.0.0",
+  "private": false,
+  "version": "1.0.0",
+  "repository": "junebugstar/ampersand",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

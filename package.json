@@ -1,6 +1,7 @@
 {
   "name": "ampersand",
   "version": "1.0.0",
+  "repository": "junebugstar/ampersand",
   "description": "save webpages as PDFs and other files, and then edit those files!",
   "author": "laine",
   "main": "main.js",
