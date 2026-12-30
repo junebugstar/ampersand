@@ -5,11 +5,13 @@
   "description": "save webpages as PDFs and other files, and then edit those files!",
   "author": "laine",
   "main": "main.js",
-  "scripts": {
+"scripts": {
     "start": "electron-forge start",
     "package": "electron-forge package",
     "make": "electron-forge make",
-    "release": "electron-forge release"
+    "postmake": "./scripts/copy-release.sh",
+    "build": "tsc --outDir out/tsc",
+    "zip:tsc": "npm run build && mkdir -p release-builds && zip -r release-builds/ampersand-tsc.zip out/tsc package.json"
   },
   "devDependencies": {
     "@electron-forge/cli": "^8.1.2",
@@ -28,6 +30,7 @@
     "electron-squirrel-startup": "^1.0.1",
     "express-rate-limit": "^8.7.6",
     "jspdf": "^4.2.1",
+    "typescript": "^7.1.2",
     "update-electron-app": "^3.3.0"
   },
   "overrides": {
