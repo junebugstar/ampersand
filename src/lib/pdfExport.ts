@@ -251,83 +251,73 @@ export async function exportDocumentToPdf(
     const lineStep = fontSizePt * leadingFactor;
 
     const segments = buildSegments(rawText, highlights, noteNumberById);
-    // Split segments into word/whitespace tokens so highlight backgrounds wrap precisely
-    const rawTokens: Array<{ text: string; colorHex?: string; noteNum?: number }> = [];
+    // Split segments into explicit lines first so blank lines never collapse,
+    // and keep consecutive/leading space runs intact within each line.
+    const explicitLines: Array<Array<{ text: string; colorHex?: string; noteNum?: number }>> = [[]];
     for (const seg of segments) {
-      const parts = seg.text.split(/(\s+)/);
-      parts.forEach((part, idx) => {
-        if (!part) return;
-        const isLast = idx === parts.length - 1;
-        rawTokens.push({
-          text: part,
-          colorHex: seg.colorHex,
-          noteNum: isLast ? seg.noteNum : undefined,
+      const subLines = seg.text.split('\n');
+      subLines.forEach((sub, sIdx) => {
+        if (sIdx > 0) explicitLines.push([]);
+        if (!sub) return;
+        const parts = sub.split(/( +)/);
+        parts.forEach((part, pIdx) => {
+          if (!part) return;
+          const isVeryLast = sIdx === subLines.length - 1 && pIdx === parts.length - 1;
+          explicitLines[explicitLines.length - 1].push({
+            text: part,
+            colorHex: seg.colorHex,
+            noteNum: isVeryLast ? seg.noteNum : undefined,
+          });
         });
       });
     }
 
     const lines: WrappedToken[][] = [];
-    let currentLine: WrappedToken[] = [];
-    let currentLineWidth = 0;
+    for (const rawLineTokens of explicitLines) {
+      if (rawLineTokens.length === 0) {
+        lines.push([]);
+        continue;
+      }
+      let currentLine: WrappedToken[] = [];
+      let currentLineWidth = 0;
+      let justSoftWrapped = false;
 
-    for (const tok of rawTokens) {
-      const isSpace = /^\s+$/.test(tok.text);
-      if (isSpace && currentLine.length === 0) continue;
+      for (const tok of rawLineTokens) {
+        const isSpace = /^ +$/.test(tok.text);
+        if (isSpace && justSoftWrapped && currentLine.length === 0) continue;
 
-      const noteExtra = tok.noteNum !== undefined ? fontSizePt * 0.65 : 0;
-      const w = pdf.getTextWidth(tok.text) + noteExtra;
+        const noteExtra = tok.noteNum !== undefined ? fontSizePt * 0.65 : 0;
+        const w = pdf.getTextWidth(tok.text) + noteExtra;
 
-      if (currentLine.length > 0 && currentLineWidth + w > maxWidth && !isSpace) {
-        // Trim trailing whitespace on wrapped line
-        while (currentLine.length > 0 && /^\s+$/.test(currentLine[currentLine.length - 1].text)) {
-          currentLine.pop();
+        if (currentLine.length > 0 && currentLineWidth + w > maxWidth && !isSpace) {
+          lines.push(currentLine);
+          currentLine = [];
+          currentLineWidth = 0;
+          justSoftWrapped = true;
         }
-        lines.push(currentLine);
-        currentLine = [];
-        currentLineWidth = 0;
+
+        // Break extremely long unbroken words safely
+        if (w > maxWidth && currentLine.length === 0 && !isSpace) {
+          const chunks = pdf.splitTextToSize(tok.text, maxWidth) as string[];
+          chunks.forEach((c, cIdx) => {
+            const cw = pdf.getTextWidth(c);
+            if (cIdx < chunks.length - 1) {
+              lines.push([{ text: c, colorHex: tok.colorHex, width: cw }]);
+            } else {
+              currentLine = [{ text: c, colorHex: tok.colorHex, noteNum: tok.noteNum, width: cw + noteExtra }];
+              currentLineWidth = cw + noteExtra;
+            }
+          });
+          justSoftWrapped = false;
+          continue;
+        }
+
+        currentLine.push({ text: tok.text, colorHex: tok.colorHex, noteNum: tok.noteNum, width: w });
+        currentLineWidth += w;
+        justSoftWrapped = false;
       }
 
-      if (tok.text.includes('\n')) {
-        const splitLines = tok.text.split('\n');
-        splitLines.forEach((sub, sIdx) => {
-          if (sub) {
-            const subW = pdf.getTextWidth(sub);
-            currentLine.push({ text: sub, colorHex: tok.colorHex, width: subW });
-            currentLineWidth += subW;
-          }
-          if (sIdx < splitLines.length - 1) {
-            lines.push(currentLine);
-            currentLine = [];
-            currentLineWidth = 0;
-          }
-        });
-        continue;
-      }
-
-      // Break extremely long unbroken words safely
-      if (w > maxWidth && currentLine.length === 0) {
-        const chunks = pdf.splitTextToSize(tok.text, maxWidth) as string[];
-        chunks.forEach((c, cIdx) => {
-          const cw = pdf.getTextWidth(c);
-          if (cIdx < chunks.length - 1) {
-            lines.push([{ text: c, colorHex: tok.colorHex, width: cw }]);
-          } else {
-            currentLine = [{ text: c, colorHex: tok.colorHex, noteNum: tok.noteNum, width: cw + noteExtra }];
-            currentLineWidth = cw + noteExtra;
-          }
-        });
-        continue;
-      }
-
-      currentLine.push({ text: tok.text, colorHex: tok.colorHex, noteNum: tok.noteNum, width: w });
-      currentLineWidth += w;
-    }
-
-    if (currentLine.length > 0) {
-      while (currentLine.length > 0 && /^\s+$/.test(currentLine[currentLine.length - 1].text)) {
-        currentLine.pop();
-      }
-      if (currentLine.length > 0) lines.push(currentLine);
+      lines.push(currentLine);
     }
 
     if (measureOnly) {

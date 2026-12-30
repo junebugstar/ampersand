@@ -8,6 +8,7 @@ import {
   ListOrdered,
   Minus,
   Quote,
+  Scissors,
   Trash2,
   X,
 } from 'lucide-react';
@@ -56,6 +57,7 @@ interface PaperStageProps {
   onToggleBlockQuote: (blockId: string) => void;
   onSetBlockListFormat: (blockId: string, format: 'none' | 'bullet' | 'numbered') => void;
   onBatchListFormat: (blockIds: string[], format: 'none' | 'bullet' | 'numbered') => void;
+  onSplitBlock: (blockId: string, splitOffset?: number, liveText?: string) => void;
   onSetListBullet: (
     blockId: string,
     bulletStyle: ListBulletStyle | undefined,
@@ -166,6 +168,38 @@ function renderHighlightedSegments(
   return nodes;
 }
 
+function normalizeEditableText(raw: string): string {
+  return raw.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+}
+
+function getCaretOffsetInElement(container: HTMLElement): number | null {
+  try {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    if (!container.contains(range.startContainer)) return null;
+    const preRange = range.cloneRange();
+    preRange.selectNodeContents(container);
+    preRange.setEnd(range.startContainer, range.startOffset);
+    return normalizeEditableText(preRange.toString()).length;
+  } catch {
+    return null;
+  }
+}
+
+function insertPlainNewlineAtCaret(): void {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return;
+  const range = sel.getRangeAt(0);
+  range.deleteContents();
+  const nl = document.createTextNode('\n');
+  range.insertNode(nl);
+  range.setStartAfter(nl);
+  range.setEndAfter(nl);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
 function computeSelectionOffsets(container: HTMLElement, range: Range): { start: number; end: number } | null {
   try {
     const preRange = range.cloneRange();
@@ -202,10 +236,13 @@ export function PaperStage({
   onToggleBlockQuote,
   onSetBlockListFormat,
   onBatchListFormat,
+  onSplitBlock,
   onSetListBullet,
   onInsertDivider,
 }: PaperStageProps) {
   const sheetRef = useRef<HTMLElement | null>(null);
+  const focusedEditElRef = useRef<HTMLElement | null>(null);
+  const [focusedEditBlockId, setFocusedEditBlockId] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingSelection | null>(null);
   const [draftNote, setDraftNote] = useState('');
   const [draftColor, setDraftColor] = useState<HighlightColor>(activeHighlightColor);
@@ -218,6 +255,10 @@ export function PaperStage({
       setActiveFormatBlockId(null);
       setSelectedFormatIds([]);
       setLastSelectedFormatId(null);
+    }
+    if (toolMode !== 'edit') {
+      setFocusedEditBlockId(null);
+      focusedEditElRef.current = null;
     }
   }, [toolMode]);
 
@@ -439,17 +480,45 @@ export function PaperStage({
     metaItems.push({ key: 'source', value: metadata.sourceUrl.trim(), mono: true });
   }
 
+  const triggerSplitAtCaret = (blockId: string, el: HTMLElement | null) => {
+    if (!el) {
+      onSplitBlock(blockId);
+      return;
+    }
+    const liveText = normalizeEditableText(el.textContent || '');
+    const caret = getCaretOffsetInElement(el);
+    onSplitBlock(blockId, caret ?? Math.floor(liveText.length / 2), liveText);
+    setFocusedEditBlockId(null);
+    focusedEditElRef.current = null;
+    el.blur();
+  };
+
   const renderEditableTextProps = (
     currentText: string,
-    onCommit: (next: string) => void
+    onCommit: (next: string) => void,
+    options?: { splittableBlockId?: string; allowMultiline?: boolean }
   ) =>
     toolMode === 'edit'
       ? {
           contentEditable: true,
           suppressContentEditableWarning: true,
           'data-editable': 'true',
+          onFocus: (e: React.FocusEvent<HTMLElement>) => {
+            if (options?.splittableBlockId) {
+              setFocusedEditBlockId(options.splittableBlockId);
+              focusedEditElRef.current = e.currentTarget;
+            }
+          },
           onBlur: (e: React.FocusEvent<HTMLElement>) => {
-            const next = (e.currentTarget.textContent || '').replace(/\u00a0/g, ' ').trim();
+            const next = normalizeEditableText(e.currentTarget.textContent || '');
+            if (options?.splittableBlockId) {
+              setFocusedEditBlockId((prev) =>
+                prev === options.splittableBlockId ? null : prev
+              );
+              if (focusedEditElRef.current === e.currentTarget) {
+                focusedEditElRef.current = null;
+              }
+            }
             if (next !== currentText) {
               onCommit(next);
             }
@@ -458,6 +527,20 @@ export function PaperStage({
             if (e.key === 'Escape') {
               e.currentTarget.textContent = currentText;
               e.currentTarget.blur();
+              return;
+            }
+            if (
+              (e.metaKey || e.ctrlKey) &&
+              e.key === 'Enter' &&
+              options?.splittableBlockId
+            ) {
+              e.preventDefault();
+              triggerSplitAtCaret(options.splittableBlockId, e.currentTarget);
+              return;
+            }
+            if (e.key === 'Enter' && options?.allowMultiline !== false) {
+              e.preventDefault();
+              insertPlainNewlineAtCaret();
             }
           },
         }
@@ -809,6 +892,22 @@ export function PaperStage({
               <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
             </>
           )}
+          {(block.type === 'paragraph' ||
+            block.type === 'blockquote' ||
+            block.type === 'heading') && (
+            <>
+              <button
+                type="button"
+                onClick={() => onSplitBlock(block.id)}
+                title="Split this text box into separate boxes"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[#d6dad6] transition-colors hover:bg-[#393F3F] cursor-pointer"
+              >
+                <Scissors className="h-3 w-3" />
+                <span>Split</span>
+              </button>
+              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
+            </>
+          )}
           {block.type === 'divider' ? (
             <button
               type="button"
@@ -844,6 +943,38 @@ export function PaperStage({
         </div>
       ) : null;
 
+    const editActionBar =
+      toolMode === 'edit' &&
+      focusedEditBlockId === block.id &&
+      (block.type === 'paragraph' ||
+        block.type === 'blockquote' ||
+        block.type === 'heading') ? (
+        <div
+          className="no-print absolute -top-7 right-0 z-20 inline-flex items-center gap-2 rounded border px-2 py-0.5 font-sans-ui text-[10px] shadow-md"
+          style={{
+            backgroundColor: '#252F2F',
+            borderColor: '#393F3F',
+            color: '#a6aea8',
+          }}
+        >
+          <span className="hidden sm:inline whitespace-nowrap">
+            Enter: line break · ⌘/Ctrl+Enter: split
+          </span>
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              // Keep the caret inside the active contentEditable before splitting
+              e.preventDefault();
+            }}
+            onClick={() => triggerSplitAtCaret(block.id, focusedEditElRef.current)}
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer bg-[#77817F] text-[#000000] hover:bg-[#5E6467] hover:text-[#F4F6F4]"
+          >
+            <Scissors className="h-2.5 w-2.5" />
+            <span>Split at cursor</span>
+          </button>
+        </div>
+      ) : null;
+
     const textAlignClass = (align: TextAlignment) =>
       align === 'center' ? 'text-center' : align === 'right' ? 'text-right' : 'text-left';
 
@@ -859,14 +990,19 @@ export function PaperStage({
         <div key={block.id} className="group relative" {...deleteWrapperProps}>
           {deleteHint}
           {formatBar}
+          {editActionBar}
           <Tag
-            className={`${sizeClass} ${textAlignClass(currentEffectiveAlign)} tracking-tight`}
+            className={`${sizeClass} ${textAlignClass(currentEffectiveAlign)} tracking-tight whitespace-pre-wrap min-h-[1.3em]`}
             style={{
               color: '#000000',
               textWrap: 'balance',
               fontFamily: fontFamilyCss(block.font ?? resolvedHeadingFont),
             }}
-            {...renderEditableTextProps(block.text, (next) => onEditBlockText(block.id, next))}
+            {...renderEditableTextProps(
+              block.text,
+              (next) => onEditBlockText(block.id, next),
+              { splittableBlockId: block.id }
+            )}
           >
             {block.text}
           </Tag>
@@ -881,8 +1017,9 @@ export function PaperStage({
           {selectCheckbox}
           {deleteHint}
           {formatBar}
+          {editActionBar}
           <p
-            className={textAlignClass(currentEffectiveAlign)}
+            className={`${textAlignClass(currentEffectiveAlign)} whitespace-pre-wrap min-h-[1.4em]`}
             data-highlightable={toolMode === 'highlight' ? 'true' : undefined}
             data-hl-block={block.id}
             data-raw-text={block.text}
@@ -890,7 +1027,11 @@ export function PaperStage({
               color: '#000000',
               fontFamily: fontFamilyCss(block.font),
             }}
-            {...renderEditableTextProps(block.text, (next) => onEditBlockText(block.id, next))}
+            {...renderEditableTextProps(
+              block.text,
+              (next) => onEditBlockText(block.id, next),
+              { splittableBlockId: block.id }
+            )}
           >
             {toolMode === 'edit'
               ? block.text
@@ -907,6 +1048,7 @@ export function PaperStage({
           {selectCheckbox}
           {deleteHint}
           {formatBar}
+          {editActionBar}
           <blockquote
             className={`rounded-xs border px-5 py-4 ${textAlignClass(currentEffectiveAlign)}`}
             style={{
@@ -919,9 +1061,13 @@ export function PaperStage({
               data-highlightable={toolMode === 'highlight' ? 'true' : undefined}
               data-hl-block={block.id}
               data-raw-text={block.text}
-              className="italic"
+              className="italic whitespace-pre-wrap min-h-[1.4em]"
               style={{ color: '#000000' }}
-              {...renderEditableTextProps(block.text, (next) => onEditBlockText(block.id, next))}
+              {...renderEditableTextProps(
+                block.text,
+                (next) => onEditBlockText(block.id, next),
+                { splittableBlockId: block.id }
+              )}
             >
               {toolMode === 'edit'
                 ? block.text
@@ -985,7 +1131,7 @@ export function PaperStage({
                   {customSymbol}
                 </span>
                 <span
-                  className="min-w-0"
+                  className="min-w-0 whitespace-pre-wrap"
                   data-highlightable={toolMode === 'highlight' ? 'true' : undefined}
                   data-hl-block={block.id}
                   data-hl-item={idx}
@@ -1016,6 +1162,7 @@ export function PaperStage({
             return (
               <li
                 key={`${block.id}-item-${idx}`}
+                className="whitespace-pre-wrap min-h-[1.35em]"
                 data-highlightable={toolMode === 'highlight' ? 'true' : undefined}
                 data-hl-block={block.id}
                 data-hl-item={idx}
@@ -1346,7 +1493,7 @@ export function PaperStage({
                   <div className="pb-5">
                     {metadata.showTitle && (
                       <h1
-                        className="text-[2em] font-semibold leading-[1.18] tracking-tight"
+                        className="text-[2em] font-semibold leading-[1.18] tracking-tight whitespace-pre-wrap min-h-[1.2em]"
                         style={{
                           color: '#000000',
                           textWrap: 'balance',

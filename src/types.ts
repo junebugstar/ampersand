@@ -1,4 +1,4 @@
-export type SourceType = 'url' | 'html' | 'markdown' | 'text' | 'sample';
+export type SourceType = 'url' | 'html' | 'markdown' | 'text' | 'pdf' | 'sample';
 
 export type ToolMode = 'delete' | 'edit' | 'highlight' | 'format';
 

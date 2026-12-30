@@ -152,7 +152,7 @@ export function IntakeView({
         {loading ? (
           <div className="mt-8 space-y-4" aria-live="polite" aria-busy="true">
             <p className="text-sm" style={{ color: '#52606E' }}>
-              Fetching and cleaning page locally…
+              Reading and cleaning locally…
             </p>
             <div className="skeleton-line h-6 w-3/4 rounded-sm" style={{ backgroundColor: '#DCE1DF' }} />
             <div className="skeleton-line h-4 w-full rounded-sm" style={{ backgroundColor: '#E6EAE8' }} />
@@ -318,15 +318,15 @@ export function IntakeView({
                     <Upload className="h-7 w-7" style={{ color: '#52606E' }} />
                   )}
                   <p className="mt-3 text-sm font-medium" style={{ color: '#000000' }}>
-                    Drop a saved web page or text file here
+                    Drop a PDF, saved web page, or text file here
                   </p>
                   <p className="mt-1 text-xs" style={{ color: '#52606E' }}>
-                    Supports .html, .htm, .md, and .txt files — read locally in your browser
+                    Supports .pdf, .html, .htm, .md, and .txt files — read locally on your device
                   </p>
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".html,.htm,.md,.markdown,.txt,text/html,text/plain,text/markdown"
+                    accept=".pdf,.html,.htm,.md,.markdown,.txt,application/pdf,text/html,text/plain,text/markdown"
                     className="hidden"
                     onChange={(e) => {
                       handleFilePick(e.target.files?.[0]);

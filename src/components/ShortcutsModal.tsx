@@ -12,6 +12,8 @@ const SHORTCUT_ITEMS = [
   { keys: '3', action: 'Switch to Highlight mode' },
   { keys: '4', action: 'Switch to Format mode (fonts, lists, quotes, lines)' },
   { keys: 'Shift / Ctrl + Click', action: 'Select multiple blocks in Format mode' },
+  { keys: 'Enter (in Edit mode)', action: 'Insert line break without collapsing' },
+  { keys: 'Ctrl / Cmd + Enter', action: 'Split text box at cursor (in Edit mode)' },
   { keys: 'Ctrl / Cmd + Z', action: 'Undo last change' },
   { keys: 'Ctrl / Cmd + Shift + Z', action: 'Redo change' },
   { keys: 'Ctrl / Cmd + S', action: 'Save PDF directly (no print dialog)' },

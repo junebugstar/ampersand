@@ -238,7 +238,7 @@ export function ControlSidebar({
 
         <p className="mt-2.5 text-xs leading-relaxed" style={{ color: 'var(--muted-foreground)' }}>
           {toolMode === 'delete' && 'Click any paragraph, heading, image, or table on the page to remove it.'}
-          {toolMode === 'edit' && 'Click any text on the page to edit it directly before printing.'}
+          {toolMode === 'edit' && 'Click any text to edit inline. Press Enter for line breaks or Ctrl/Cmd+Enter (or Split at cursor) to split into a new text box.'}
           {toolMode === 'highlight' && 'Select text inside a paragraph, quote, or list item to highlight and add a note.'}
           {toolMode === 'format' && 'Hover or click any block to switch serif/sans, apply blockquote styling, or insert line separators. Select multiple text blocks with checkboxes or Shift+click to number them in sequence.'}
         </p>

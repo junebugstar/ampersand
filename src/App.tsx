@@ -11,6 +11,7 @@ import {
   parseMarkdownOrTextToDocument,
 } from './lib/cleaner.ts';
 import { exportDocumentToPdf, sanitizePdfBasename } from './lib/pdfExport.ts';
+import { parsePdfFileToDocument } from './lib/pdfImport.ts';
 import { createSampleDocument } from './lib/sampleDoc.ts';
 import {
   clearRecentDocs,
@@ -349,13 +350,35 @@ export default function App() {
   const handleUploadFile = useCallback(
     async (file: File) => {
       setError(null);
-      if (file.size > 8 * 1024 * 1024) {
-        setError('That file is larger than 8 MB. Paste the article section you need instead.');
+      const lowerName = file.name.toLowerCase();
+      const isPdf = lowerName.endsWith('.pdf') || file.type === 'application/pdf';
+      const maxBytes = isPdf ? 25 * 1024 * 1024 : 8 * 1024 * 1024;
+      if (file.size > maxBytes) {
+        setError(
+          isPdf
+            ? 'That PDF is larger than 25 MB. Try a smaller file or paste the text you need.'
+            : 'That file is larger than 8 MB. Paste the article section you need instead.'
+        );
+        return;
+      }
+      if (isPdf) {
+        setLoading(true);
+        try {
+          const parsed = await parsePdfFileToDocument(file);
+          openDocument(parsed, `Loaded ${file.name}`);
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Could not read that PDF. Make sure it contains selectable text.'
+          );
+        } finally {
+          setLoading(false);
+        }
         return;
       }
       try {
         const text = await file.text();
-        const lowerName = file.name.toLowerCase();
         const baseTitle = file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
         if (lowerName.endsWith('.html') || lowerName.endsWith('.htm')) {
           const parsed = cleanHtmlToDocument(text, '', 'html');
@@ -369,7 +392,7 @@ export default function App() {
           openDocument(parsed, `Loaded ${file.name}`);
         }
       } catch {
-        setError('Could not read that file. Please select a .html, .md, or .txt file.');
+        setError('Could not read that file. Please select a .pdf, .html, .md, or .txt file.');
       }
     },
     [openDocument]
@@ -878,6 +901,162 @@ export default function App() {
     [handleBatchListFormat]
   );
 
+  const handleSplitBlock = useCallback(
+    (blockId: string, splitOffset?: number, liveText?: string) => {
+      mutateDoc((current) => {
+        const idx = current.blocks.findIndex((b) => b.id === blockId);
+        if (idx === -1) return current;
+        const target = current.blocks[idx];
+        if (
+          target.type !== 'paragraph' &&
+          target.type !== 'blockquote' &&
+          target.type !== 'heading'
+        ) {
+          return current;
+        }
+
+        const sourceText = liveText !== undefined ? liveText : target.text;
+        const makeId = (prefix: string, n: number) =>
+          `${prefix}-${Date.now().toString(36)}-${n}-${Math.random().toString(36).slice(2, 6)}`;
+
+        let parts: string[] = [];
+        let exactRanges: Array<{ start: number; end: number }> | null = null;
+
+        if (typeof splitOffset === 'number') {
+          const safeOffset = Math.max(0, Math.min(sourceText.length, splitOffset));
+          parts = [sourceText.slice(0, safeOffset), sourceText.slice(safeOffset)];
+          exactRanges = [
+            { start: 0, end: safeOffset },
+            { start: safeOffset, end: sourceText.length },
+          ];
+        } else if (/\n\s*\n/.test(sourceText)) {
+          parts = sourceText.split(/\n[ \t]*\n/).filter((p) => p.length > 0);
+          if (parts.length < 2) parts = [sourceText, ''];
+        } else if (sourceText.includes('\n')) {
+          parts = sourceText.split('\n');
+          if (parts.length < 2) parts = [sourceText, ''];
+        } else {
+          // Split at the sentence boundary nearest the middle, or word boundary if single sentence
+          const mid = Math.floor(sourceText.length / 2);
+          const sentenceMatches = Array.from(sourceText.matchAll(/[.!?]\s+/g));
+          let cut = -1;
+          if (sentenceMatches.length > 0) {
+            let bestDist = Infinity;
+            for (const m of sentenceMatches) {
+              const pos = (m.index ?? 0) + m[0].length;
+              if (pos <= 0 || pos >= sourceText.length) continue;
+              const dist = Math.abs(pos - mid);
+              if (dist < bestDist) {
+                bestDist = dist;
+                cut = pos;
+              }
+            }
+          }
+          if (cut === -1) {
+            const leftSpace = sourceText.lastIndexOf(' ', mid);
+            const rightSpace = sourceText.indexOf(' ', mid);
+            if (leftSpace > 0 && rightSpace > 0) {
+              cut = mid - leftSpace <= rightSpace - mid ? leftSpace + 1 : rightSpace + 1;
+            } else if (leftSpace > 0) {
+              cut = leftSpace + 1;
+            } else if (rightSpace > 0) {
+              cut = rightSpace + 1;
+            }
+          }
+          if (cut > 0 && cut < sourceText.length) {
+            parts = [sourceText.slice(0, cut), sourceText.slice(cut)];
+            exactRanges = [
+              { start: 0, end: cut },
+              { start: cut, end: sourceText.length },
+            ];
+          } else {
+            parts = [sourceText, ''];
+            exactRanges = [
+              { start: 0, end: sourceText.length },
+              { start: sourceText.length, end: sourceText.length },
+            ];
+          }
+        }
+
+        const prefix = target.type === 'blockquote' ? 'q' : target.type === 'heading' ? 'h' : 'p';
+        const created: ContentBlock[] = parts.map((text, pIdx): ContentBlock => {
+          const id = pIdx === 0 ? target.id : makeId(prefix, pIdx);
+          if (target.type === 'blockquote') {
+            return {
+              id,
+              type: 'blockquote',
+              text,
+              attribution: pIdx === parts.length - 1 ? target.attribution : undefined,
+              font: target.font,
+              align: target.align,
+              hidden: target.hidden,
+            };
+          }
+          if (target.type === 'heading') {
+            if (pIdx === 0) {
+              return { ...target, id, text };
+            }
+            return {
+              id,
+              type: 'paragraph',
+              text,
+              font: target.font,
+              align: target.align,
+              hidden: target.hidden,
+            };
+          }
+          return {
+            id,
+            type: 'paragraph',
+            text,
+            font: target.font,
+            align: target.align,
+            hidden: target.hidden,
+          };
+        });
+
+        const nextBlocks = [...current.blocks];
+        nextBlocks.splice(idx, 1, ...created);
+
+        const nextHighlights = current.highlights
+          .map((hl) => {
+            if (hl.blockId !== target.id || hl.itemIndex !== undefined) return hl;
+            if (exactRanges) {
+              for (let i = 0; i < exactRanges.length; i++) {
+                const r = exactRanges[i];
+                if (hl.start >= r.start && hl.end <= r.end) {
+                  return {
+                    ...hl,
+                    blockId: created[i].id,
+                    start: hl.start - r.start,
+                    end: hl.end - r.start,
+                  };
+                }
+              }
+              return null;
+            }
+            for (let i = 0; i < parts.length; i++) {
+              const found = parts[i].indexOf(hl.quote);
+              if (found >= 0) {
+                return {
+                  ...hl,
+                  blockId: created[i].id,
+                  start: found,
+                  end: found + hl.quote.length,
+                };
+              }
+            }
+            return null;
+          })
+          .filter((h): h is TextHighlight => h !== null);
+
+        return { ...current, blocks: nextBlocks, highlights: nextHighlights };
+      });
+      showToast('Split into separate text boxes.', true);
+    },
+    [mutateDoc, showToast]
+  );
+
   const handleSetListBullet = useCallback(
     (blockId: string, bulletStyle: ListBulletStyle | undefined, bulletCode?: string) => {
       mutateDoc(
@@ -1028,6 +1207,7 @@ export default function App() {
             onToggleBlockQuote={handleToggleBlockQuote}
             onSetBlockListFormat={handleSetBlockListFormat}
             onBatchListFormat={handleBatchListFormat}
+            onSplitBlock={handleSplitBlock}
             onSetListBullet={handleSetListBullet}
             onInsertDivider={handleInsertDivider}
           />
