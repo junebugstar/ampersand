@@ -16,8 +16,8 @@
   --hl-mist: #B7C4C9;
   --hl-stone: #B6B9BC;
 
-  --font-serif: "Libertinus Serif", Georgia, "Times New Roman", serif;
-  --font-sans: "Atkinson Hyperlegible", system-ui, -apple-system, sans-serif;
+--font-serif: "Linux Libertine", "Linux Libertine O", "Linux Libertine G", "Linux Libertine Display", "Libertinus Serif", Georgia, "Times New Roman", serif;
+  --font-sans: "Hanken Grotesk", system-ui, -apple-system, sans-serif;
   --font-mono: "DM Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   --doc-font-family: var(--font-serif);

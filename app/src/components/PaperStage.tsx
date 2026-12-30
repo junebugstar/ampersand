@@ -600,7 +600,7 @@ export function PaperStage({
               <button
                 type="button"
                 onClick={() => onSetBlockFont(block.id, block.font === 'serif' ? undefined : 'serif')}
-                title="Use Serif (Libertinus Serif)"
+               title="Use Serif (Linux Libertine)"
                 className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
                   currentEffectiveFont === 'serif'
                     ? 'bg-[#77817F] text-[#000000] font-medium'
@@ -612,7 +612,7 @@ export function PaperStage({
               <button
                 type="button"
                 onClick={() => onSetBlockFont(block.id, block.font === 'sans' ? undefined : 'sans')}
-                title="Use Sans (Atkinson Hyperlegible)"
+                title="Use Sans (Hanken Grotesk)"
                 className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
                   currentEffectiveFont === 'sans'
                     ? 'bg-[#77817F] text-[#000000] font-medium'
