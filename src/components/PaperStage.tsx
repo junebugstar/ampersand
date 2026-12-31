@@ -1,13 +1,8 @@
 import {
-  AlignCenter,
-  AlignLeft,
-  AlignRight,
-  Bold,
   Check,
   Columns2,
   GripVertical,
   ImageOff,
-  Italic,
   List,
   ListOrdered,
   Minus,
@@ -27,11 +22,12 @@ import {
 } from '../lib/selectionOffsets.ts';
 import { buildStyledRuns, getRangeLink, isRangeFullyStyled } from '../lib/textRuns.ts';
 import type { InlineStyleProp } from '../lib/textRuns.ts';
-import { normalizeUnicodeHex, resolveUnicodeBullet } from '../lib/unicode.ts';
+import { resolveUnicodeBullet } from '../lib/unicode.ts';
 import { HIGHLIGHT_SWATCHES } from '../types.ts';
 import { EditableStyledText } from './EditableStyledText.tsx';
 import type { EditableStyledHandle } from './EditableStyledText.tsx';
 import { PinnedToolbar } from './PinnedToolbar.tsx';
+import type { ActiveFormatBlockToolbarInfo } from './PinnedToolbar.tsx';
 import type {
   ContentBlock,
   DocumentRecord,
@@ -138,8 +134,6 @@ interface InlineStyleSelection {
   start: number;
   end: number;
   quote: string;
-  top: number;
-  left: number;
   baseBold: boolean;
   baseItalic: boolean;
   baseMono: boolean;
@@ -373,6 +367,8 @@ export function PaperStage({
   const [lastSelectedFormatId, setLastSelectedFormatId] = useState<string | null>(null);
   const [draggedBlockId, setDraggedBlockId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ blockId: string; position: 'before' | 'after' } | null>(null);
+  const [pageGuides, setPageGuides] = useState<Array<{ topPx: number; pageNum: number }>>([]);
+  const [manualBreakPageNums, setManualBreakPageNums] = useState<Record<string, number>>({});
 
   const handleFocusEdit = useCallback((handle: EditableStyledHandle) => {
     activeEditHandleRef.current = handle;
@@ -452,6 +448,21 @@ export function PaperStage({
       setPending(null);
       setDraftNote('');
     }
+  }, [toolMode]);
+
+  // Clear stale inline selection in Format mode immediately when selection collapses
+  useEffect(() => {
+    if (toolMode !== 'format') return;
+    const onSelChange = () => {
+      const active = document.activeElement;
+      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setPendingStyle((prev) => (prev === null ? prev : null));
+      }
+    };
+    document.addEventListener('selectionchange', onSelChange);
+    return () => document.removeEventListener('selectionchange', onSelChange);
   }, [toolMode]);
 
   useEffect(() => {
@@ -640,8 +651,6 @@ export function PaperStage({
     if (clampedEnd <= clampedStart) return;
 
     const exactQuote = rawText.slice(clampedStart, clampedEnd);
-    const rangeRect = range.getBoundingClientRect();
-    const sheetRect = sheetRef.current.getBoundingClientRect();
 
     if (toolMode === 'format') {
       const targetBlock = doc.blocks.find((b) => b.id === blockId);
@@ -661,23 +670,13 @@ export function PaperStage({
       const baseBold = targetBlock.bold ?? targetBlock.type === 'heading';
       const baseItalic = targetBlock.italic ?? targetBlock.type === 'blockquote';
       const baseMono = effectiveBlockFont === 'mono';
-      const relTop = rangeRect.top - sheetRect.top;
-      const top =
-        relTop > 46
-          ? relTop - 40
-          : Math.max(12, rangeRect.bottom - sheetRect.top + 8);
-      setActiveFormatBlockId(null);
+      setActiveFormatBlockId(blockId);
       setPendingStyle({
         blockId,
         itemIndex,
         start: clampedStart,
         end: clampedEnd,
         quote: exactQuote,
-        top,
-        left: Math.min(
-          Math.max(12, rangeRect.left - sheetRect.left),
-          Math.max(12, sheetRect.width - 240)
-        ),
         baseBold,
         baseItalic,
         baseMono,
@@ -685,6 +684,9 @@ export function PaperStage({
       });
       return;
     }
+
+    const rangeRect = range.getBoundingClientRect();
+    const sheetRect = sheetRef.current.getBoundingClientRect();
 
     setDraftColor(activeHighlightColor);
     setDraftNote('');
@@ -748,6 +750,96 @@ export function PaperStage({
     '--doc-margin-in': `${safeMarginIn}in`,
     '--doc-image-scale': `${settings.imageScale}%`,
   } as React.CSSProperties;
+
+  // Compute exact non-printing US Letter page cuts using offset metrics (immune to CSS zoom),
+  // resetting the printable page height after every manual page break.
+  useLayoutEffect(() => {
+    const sheet = sheetRef.current;
+    if (!sheet) return;
+    let rafId: number | null = null;
+    const measure = () => {
+      const marginPx = safeMarginIn * 96;
+      const printableH = Math.max(200, (11 - 2 * safeMarginIn) * 96);
+      const sheetH = sheet.offsetHeight;
+      const getTopRelativeToSheet = (el: HTMLElement): number => {
+        let top = 0;
+        let curr: HTMLElement | null = el;
+        while (curr && curr !== sheet) {
+          top += curr.offsetTop;
+          curr = curr.offsetParent as HTMLElement | null;
+        }
+        return top;
+      };
+      const breaks = Array.from(
+        sheet.querySelectorAll<HTMLElement>('.paper-page-break')
+      )
+        .map((el) => ({
+          id: el.getAttribute('data-block-id') || '',
+          top: getTopRelativeToSheet(el),
+          bottom: getTopRelativeToSheet(el) + el.offsetHeight,
+        }))
+        .sort((a, b) => a.top - b.top);
+
+      const nextGuides: Array<{ topPx: number; pageNum: number }> = [];
+      const nextManualNums: Record<string, number> = {};
+      let pageNum = 1;
+      let cursor = marginPx;
+
+      for (const br of breaks) {
+        let cut = cursor + printableH;
+        while (cut < br.top - 16) {
+          pageNum += 1;
+          nextGuides.push({ topPx: Math.round(cut), pageNum });
+          cut += printableH;
+        }
+        pageNum += 1;
+        if (br.id) nextManualNums[br.id] = pageNum;
+        cursor = br.bottom;
+      }
+
+      let cut = cursor + printableH;
+      const contentBottom = sheetH - marginPx;
+      while (cut < contentBottom - 8) {
+        pageNum += 1;
+        nextGuides.push({ topPx: Math.round(cut), pageNum });
+        cut += printableH;
+      }
+
+      setPageGuides((prev) => {
+        if (
+          prev.length === nextGuides.length &&
+          prev.every((g, i) => g.topPx === nextGuides[i].topPx && g.pageNum === nextGuides[i].pageNum)
+        ) {
+          return prev;
+        }
+        return nextGuides;
+      });
+      setManualBreakPageNums((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(nextManualNums);
+        if (
+          prevKeys.length === nextKeys.length &&
+          nextKeys.every((k) => prev[k] === nextManualNums[k])
+        ) {
+          return prev;
+        }
+        return nextManualNums;
+      });
+    };
+
+    const schedule = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(measure);
+    };
+
+    schedule();
+    const ro = new ResizeObserver(schedule);
+    ro.observe(sheet);
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [doc.blocks, doc.metadata, doc.highlights, settings, safeMarginIn]);
 
   const { metadata } = doc;
   const metaItems: Array<{ key: string; value: string; mono?: boolean }> = [];
@@ -1023,16 +1115,11 @@ export function PaperStage({
     const currentCaptionAlign: TextAlignment =
       block.type === 'image' ? block.captionAlign ?? settings.captionAlignment : 'center';
 
-    const alignBtnClass = (active: boolean) =>
-      `rounded p-1 transition-colors cursor-pointer ${
-        active ? 'bg-[#77817F] text-[#000000]' : 'text-[#d6dad6] hover:bg-[#393F3F]'
-      }`;
-
     const formatBar =
       toolMode === 'format' && !draggedBlockId ? (
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`no-print absolute -top-7 right-0 z-20 max-w-[min(640px,92vw)] flex-wrap items-center gap-0.5 rounded border px-1 py-0.5 font-sans-ui text-[11px] shadow-md ${
+          className={`no-print absolute -top-8 right-0 z-20 whitespace-nowrap items-center gap-0.5 rounded border px-1 py-0.5 font-sans-ui text-[11px] shadow-md ${
             isFormatActive ? 'inline-flex' : 'hidden group-hover:inline-flex'
           }`}
           style={{
@@ -1041,339 +1128,6 @@ export function PaperStage({
             color: '#d6dad6',
           }}
         >
-          {supportsFont && (
-            <>
-              <button
-                type="button"
-                onClick={() => onSetBlockFont(block.id, block.font === 'serif' ? undefined : 'serif')}
-                title="Use Serif (Linux Libertine)"
-                className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-                  currentEffectiveFont === 'serif'
-                    ? 'bg-[#77817F] text-[#000000] font-medium'
-                    : 'text-[#d6dad6] hover:bg-[#393F3F]'
-                }`}
-              >
-                Serif
-              </button>
-              <button
-                type="button"
-                onClick={() => onSetBlockFont(block.id, block.font === 'sans' ? undefined : 'sans')}
-                title="Use Sans (Hanken Grotesk)"
-                className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-                  currentEffectiveFont === 'sans'
-                    ? 'bg-[#77817F] text-[#000000] font-medium'
-                    : 'text-[#d6dad6] hover:bg-[#393F3F]'
-                }`}
-              >
-                Sans
-              </button>
-              <button
-                type="button"
-                onClick={() => onSetBlockFont(block.id, block.font === 'mono' ? undefined : 'mono')}
-                title="Use Monospace (Geist Mono)"
-                className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-                  currentEffectiveFont === 'mono'
-                    ? 'bg-[#77817F] text-[#000000] font-medium'
-                    : 'text-[#d6dad6] hover:bg-[#393F3F]'
-                }`}
-              >
-                Mono
-              </button>
-              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
-              <button
-                type="button"
-                onClick={() => onToggleBlockBold(block.id)}
-                title={currentEffectiveBold ? 'Remove bold' : 'Bold'}
-                aria-label="Bold"
-                aria-pressed={currentEffectiveBold}
-                className={alignBtnClass(currentEffectiveBold)}
-              >
-                <Bold className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onToggleBlockItalic(block.id)}
-                title={currentEffectiveItalic ? 'Remove italic' : 'Italic'}
-                aria-label="Italic"
-                aria-pressed={currentEffectiveItalic}
-                className={alignBtnClass(currentEffectiveItalic)}
-              >
-                <Italic className="h-3 w-3" />
-              </button>
-              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
-            </>
-          )}
-          {(block.type === 'paragraph' ||
-            block.type === 'blockquote' ||
-            block.type === 'heading') && (
-            <>
-              <button
-                type="button"
-                onClick={() =>
-                  onSetBlockHeading(
-                    block.id,
-                    block.type === 'heading' && block.level === 2 ? null : 2
-                  )
-                }
-                title={
-                  block.type === 'heading' && block.level === 2
-                    ? 'Convert heading back to body text'
-                    : 'Format as section heading'
-                }
-                className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-                  block.type === 'heading' && block.level === 2
-                    ? 'bg-[#77817F] text-[#000000] font-medium'
-                    : 'text-[#d6dad6] hover:bg-[#393F3F]'
-                }`}
-              >
-                Heading
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onSetBlockHeading(
-                    block.id,
-                    block.type === 'heading' && block.level === 3 ? null : 3
-                  )
-                }
-                title={
-                  block.type === 'heading' && block.level === 3
-                    ? 'Convert subheading back to body text'
-                    : 'Format as subheading'
-                }
-                className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-                  block.type === 'heading' && block.level === 3
-                    ? 'bg-[#77817F] text-[#000000] font-medium'
-                    : 'text-[#d6dad6] hover:bg-[#393F3F]'
-                }`}
-              >
-                Subheading
-              </button>
-              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
-            </>
-          )}
-          {(supportsTextAlign || block.type === 'image') && (
-            <>
-              <button
-                type="button"
-                onClick={() =>
-                  onSetBlockAlign(block.id, block.align === 'left' ? undefined : 'left')
-                }
-                title={block.type === 'image' ? 'Align image left' : 'Align left'}
-                aria-label={block.type === 'image' ? 'Align image left' : 'Align left'}
-                className={alignBtnClass(currentEffectiveAlign === 'left')}
-              >
-                <AlignLeft className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onSetBlockAlign(block.id, block.align === 'center' ? undefined : 'center')
-                }
-                title={block.type === 'image' ? 'Align image center' : 'Align center'}
-                aria-label={block.type === 'image' ? 'Align image center' : 'Align center'}
-                className={alignBtnClass(currentEffectiveAlign === 'center')}
-              >
-                <AlignCenter className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onSetBlockAlign(block.id, block.align === 'right' ? undefined : 'right')
-                }
-                title={block.type === 'image' ? 'Align image right' : 'Align right'}
-                aria-label={block.type === 'image' ? 'Align image right' : 'Align right'}
-                className={alignBtnClass(currentEffectiveAlign === 'right')}
-              >
-                <AlignRight className="h-3 w-3" />
-              </button>
-              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
-            </>
-          )}
-          {block.type === 'image' && block.caption && (
-            <>
-              <span className="px-1 text-[10px]" style={{ color: '#a6aea8' }}>
-                Cap
-              </span>
-              {(['left', 'center', 'right'] as TextAlignment[]).map((dir) => (
-                <button
-                  key={dir}
-                  type="button"
-                  onClick={() =>
-                    onSetImageCaptionAlign(
-                      block.id,
-                      block.captionAlign === dir ? undefined : dir
-                    )
-                  }
-                  title={`Align caption ${dir}`}
-                  className={`rounded px-1 py-0.5 text-[10px] uppercase transition-colors cursor-pointer ${
-                    currentCaptionAlign === dir
-                      ? 'bg-[#77817F] text-[#000000] font-medium'
-                      : 'text-[#d6dad6] hover:bg-[#393F3F]'
-                  }`}
-                >
-                  {dir[0]}
-                </button>
-              ))}
-              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
-            </>
-          )}
-          {supportsQuote && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  if (isMultiSelected && activeSelectedIds.length > 1) {
-                    applyBatchList('bullet');
-                  } else {
-                    onSetBlockListFormat(
-                      block.id,
-                      block.type === 'list' && !block.ordered ? 'none' : 'bullet'
-                    );
-                  }
-                }}
-                title={
-                  isMultiSelected && activeSelectedIds.length > 1
-                    ? `Format ${activeSelectedIds.length} selected blocks as bullet list`
-                    : block.type === 'list' && !block.ordered
-                      ? 'Remove bullet list formatting'
-                      : 'Format as bullet list'
-                }
-                aria-label="Bullet list"
-                className={alignBtnClass(block.type === 'list' && !block.ordered)}
-              >
-                <List className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (isMultiSelected && activeSelectedIds.length > 1) {
-                    applyBatchList('numbered');
-                  } else {
-                    onSetBlockListFormat(
-                      block.id,
-                      block.type === 'list' && block.ordered ? 'none' : 'numbered'
-                    );
-                  }
-                }}
-                title={
-                  isMultiSelected && activeSelectedIds.length > 1
-                    ? `Number ${activeSelectedIds.length} selected blocks in sequence`
-                    : block.type === 'list' && block.ordered
-                      ? 'Remove numbered list formatting'
-                      : 'Format as numbered list'
-                }
-                aria-label="Numbered list"
-                className={alignBtnClass(block.type === 'list' && block.ordered)}
-              >
-                <ListOrdered className="h-3 w-3" />
-              </button>
-              {block.type === 'list' && !block.ordered && (() => {
-                const effectiveBulletStyle = block.bulletStyle ?? settings.listBulletStyle;
-                const effectiveCode =
-                  block.bulletCode !== undefined ? block.bulletCode : settings.listBulletCode;
-                return (
-                  <div className="ml-0.5 inline-flex items-center gap-0.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onSetListBullet(
-                          block.id,
-                          effectiveBulletStyle === 'unicode' ? 'disc' : 'unicode',
-                          effectiveCode || '273F'
-                        )
-                      }
-                      title={
-                        effectiveBulletStyle === 'unicode'
-                          ? 'Switch back to circle bullet'
-                          : 'Use custom Unicode symbol'
-                      }
-                      className={`rounded px-1 py-0.5 text-[10px] transition-colors cursor-pointer ${
-                        effectiveBulletStyle === 'unicode'
-                          ? 'bg-[#77817F] text-[#000000] font-medium'
-                          : 'text-[#d6dad6] hover:bg-[#393F3F]'
-                      }`}
-                    >
-                      U+
-                    </button>
-                    {effectiveBulletStyle === 'unicode' && (
-                      <input
-                        type="text"
-                        value={effectiveCode}
-                        onChange={(e) =>
-                          onSetListBullet(
-                            block.id,
-                            'unicode',
-                            normalizeUnicodeHex(e.target.value)
-                          )
-                        }
-                        placeholder="273F"
-                        aria-label="Custom Unicode hex for this list"
-                        className="h-5 w-14 rounded border px-1 font-mono-tabular text-[10px] outline-none focus:border-[#d6dad6]"
-                        style={{
-                          backgroundColor: '#1B2323',
-                          borderColor: '#393F3F',
-                          color: '#d6dad6',
-                        }}
-                      />
-                    )}
-                  </div>
-                );
-              })()}
-              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
-              <button
-                type="button"
-                onClick={() => onToggleBlockQuote(block.id)}
-                title={isQuoted ? 'Remove blockquote styling' : 'Apply blockquote styling'}
-                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-                  isQuoted
-                    ? 'bg-[#77817F] text-[#000000] font-medium'
-                    : 'text-[#d6dad6] hover:bg-[#393F3F]'
-                }`}
-              >
-                <Quote className="h-3 w-3" />
-                <span>Quote</span>
-              </button>
-              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
-            </>
-          )}
-          {(block.type === 'paragraph' ||
-            block.type === 'blockquote' ||
-            block.type === 'heading') && (
-            <>
-              <button
-                type="button"
-                onClick={() => onSplitBlock(block.id)}
-                title="Split this text box into separate boxes"
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[#d6dad6] transition-colors hover:bg-[#393F3F] cursor-pointer"
-              >
-                <Scissors className="h-3 w-3" />
-                <span>Split</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  activeColumnGroup
-                    ? onUnstackColumns(activeColumnGroup)
-                    : onSplitIntoColumns(block.id)
-                }
-                title={
-                  activeColumnGroup
-                    ? 'Stack these two columns back into full-width text boxes'
-                    : 'Split this text box into two side-by-side columns'
-                }
-                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-                  activeColumnGroup
-                    ? 'bg-[#77817F] text-[#000000] font-medium'
-                    : 'text-[#d6dad6] hover:bg-[#393F3F]'
-                }`}
-              >
-                <Columns2 className="h-3 w-3" />
-                <span>{activeColumnGroup ? 'Stack' : '2 Col'}</span>
-              </button>
-              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
-            </>
-          )}
           {block.type === 'divider' || block.type === 'pageBreak' ? (
             <button
               type="button"
@@ -1386,6 +1140,60 @@ export function PaperStage({
             </button>
           ) : (
             <>
+              {supportsQuote && (
+                <button
+                  type="button"
+                  onClick={() => onToggleBlockQuote(block.id)}
+                  title={isQuoted ? 'Remove blockquote styling' : 'Apply blockquote styling'}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
+                    isQuoted
+                      ? 'bg-[#77817F] text-[#000000] font-medium'
+                      : 'text-[#d6dad6] hover:bg-[#393F3F]'
+                  }`}
+                >
+                  <Quote className="h-3 w-3" />
+                  <span>Quote</span>
+                </button>
+              )}
+              {(block.type === 'paragraph' ||
+                block.type === 'blockquote' ||
+                block.type === 'heading') && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onSplitBlock(block.id)}
+                    title="Split this text box into separate boxes"
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[#d6dad6] transition-colors hover:bg-[#393F3F] cursor-pointer"
+                  >
+                    <Scissors className="h-3 w-3" />
+                    <span>Split</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      activeColumnGroup
+                        ? onUnstackColumns(activeColumnGroup)
+                        : onSplitIntoColumns(block.id)
+                    }
+                    title={
+                      activeColumnGroup
+                        ? 'Stack these two columns back into full-width text boxes'
+                        : 'Split this text box into two side-by-side columns'
+                    }
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
+                      activeColumnGroup
+                        ? 'bg-[#77817F] text-[#000000] font-medium'
+                        : 'text-[#d6dad6] hover:bg-[#393F3F]'
+                    }`}
+                  >
+                    <Columns2 className="h-3 w-3" />
+                    <span>{activeColumnGroup ? 'Stack' : '2 Col'}</span>
+                  </button>
+                </>
+              )}
+              {(supportsQuote || block.type === 'heading') && (
+                <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
+              )}
               <div className="inline-flex items-center gap-0.5 px-0.5" title="Block text size">
                 <button
                   type="button"
@@ -1468,41 +1276,6 @@ export function PaperStage({
         </div>
       ) : null;
 
-    const isSelInThisBlock =
-      toolMode === 'edit' &&
-      activeEditSelection !== null &&
-      activeEditSelection.blockId === block.id;
-    const editSelItemIndex = isSelInThisBlock ? activeEditSelection.itemIndex : undefined;
-    const editSelKey =
-      editSelItemIndex !== undefined ? `${block.id}:${editSelItemIndex}` : block.id;
-    const editSelMarks = isSelInThisBlock ? stylesByBlock.get(editSelKey) || [] : [];
-    const editBoldActive = isSelInThisBlock
-      ? isRangeFullyStyled(
-          editSelMarks,
-          activeEditSelection.start,
-          activeEditSelection.end,
-          'bold',
-          currentEffectiveBold
-        )
-      : false;
-    const editItalicActive = isSelInThisBlock
-      ? isRangeFullyStyled(
-          editSelMarks,
-          activeEditSelection.start,
-          activeEditSelection.end,
-          'italic',
-          currentEffectiveItalic
-        )
-      : false;
-    const editMonoActive = isSelInThisBlock
-      ? isRangeFullyStyled(
-          editSelMarks,
-          activeEditSelection.start,
-          activeEditSelection.end,
-          'mono',
-          currentEffectiveMono
-        )
-      : false;
     const isSplittableEditBlock =
       block.type === 'paragraph' ||
       block.type === 'blockquote' ||
@@ -1511,105 +1284,53 @@ export function PaperStage({
     const editActionBar =
       toolMode === 'edit' &&
       focusedEditBlockId === block.id &&
-      (isSplittableEditBlock || block.type === 'list') ? (
+      isSplittableEditBlock ? (
         <div
-          className="no-print absolute -top-7 right-0 z-20 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-sans-ui text-[10px] shadow-md"
+          className="no-print absolute -top-7 right-0 z-20 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-sans-ui text-[10px] shadow-md whitespace-nowrap"
           style={{
             backgroundColor: '#252F2F',
             borderColor: '#393F3F',
             color: '#a6aea8',
           }}
         >
+          <span className="hidden lg:inline pr-0.5">
+            Enter: break · ⌘/Ctrl+Enter: split
+          </span>
           <button
             type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => activeEditHandleRef.current?.applyInlineStyle('bold')}
-            title="Bold selected words (Ctrl/Cmd+B)"
-            aria-label="Bold selected words"
-            aria-pressed={editBoldActive}
-            className={`rounded p-0.5 transition-colors cursor-pointer ${
-              editBoldActive
-                ? 'bg-[#77817F] text-[#000000]'
-                : 'text-[#d6dad6] hover:bg-[#393F3F]'
+            onMouseDown={(e) => {
+              e.preventDefault();
+            }}
+            onClick={() =>
+              activeColumnGroup
+                ? onUnstackColumns(activeColumnGroup)
+                : activeEditHandleRef.current?.splitColumnsAtCaret()
+            }
+            title={
+              activeColumnGroup
+                ? 'Stack these two columns into full-width boxes'
+                : 'Split into two side-by-side columns at cursor'
+            }
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+              activeColumnGroup
+                ? 'bg-[#393F3F] text-[#d6dad6] hover:bg-[#5E6467]'
+                : 'border border-[#393F3F] text-[#d6dad6] hover:bg-[#393F3F]'
             }`}
           >
-            <Bold className="h-3 w-3" />
+            <Columns2 className="h-2.5 w-2.5" />
+            <span>{activeColumnGroup ? 'Stack' : '2 Col'}</span>
           </button>
           <button
             type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => activeEditHandleRef.current?.applyInlineStyle('italic')}
-            title="Italicize selected words (Ctrl/Cmd+I)"
-            aria-label="Italicize selected words"
-            aria-pressed={editItalicActive}
-            className={`rounded p-0.5 transition-colors cursor-pointer ${
-              editItalicActive
-                ? 'bg-[#77817F] text-[#000000]'
-                : 'text-[#d6dad6] hover:bg-[#393F3F]'
-            }`}
+            onMouseDown={(e) => {
+              e.preventDefault();
+            }}
+            onClick={() => activeEditHandleRef.current?.splitAtCaret()}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer bg-[#77817F] text-[#000000] hover:bg-[#5E6467] hover:text-[#F4F6F4]"
           >
-            <Italic className="h-3 w-3" />
+            <Scissors className="h-2.5 w-2.5" />
+            <span>Split</span>
           </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => activeEditHandleRef.current?.applyInlineStyle('mono')}
-            title="Monospace selected words (Ctrl/Cmd+Shift+M)"
-            aria-label="Monospace selected words"
-            aria-pressed={editMonoActive}
-            className={`font-mono-tabular inline-flex h-4 w-4 items-center justify-center rounded text-[10px] font-medium leading-none transition-colors cursor-pointer ${
-              editMonoActive
-                ? 'bg-[#77817F] text-[#000000]'
-                : 'text-[#d6dad6] hover:bg-[#393F3F]'
-            }`}
-          >
-            M
-          </button>
-          {isSplittableEditBlock && (
-            <>
-              <span aria-hidden="true" className="mx-0.5 h-3 w-px bg-[#393F3F]" />
-              <span className="hidden lg:inline whitespace-nowrap pr-0.5">
-                Enter: break · ⌘/Ctrl+Enter: split
-              </span>
-              <button
-                type="button"
-                onMouseDown={(e) => {
-                  // Keep the caret inside the active contentEditable before splitting
-                  e.preventDefault();
-                }}
-                onClick={() =>
-                  activeColumnGroup
-                    ? onUnstackColumns(activeColumnGroup)
-                    : activeEditHandleRef.current?.splitColumnsAtCaret()
-                }
-                title={
-                  activeColumnGroup
-                    ? 'Stack these two columns into full-width boxes'
-                    : 'Split into two side-by-side columns at cursor'
-                }
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
-                  activeColumnGroup
-                    ? 'bg-[#393F3F] text-[#d6dad6] hover:bg-[#5E6467]'
-                    : 'border border-[#393F3F] text-[#d6dad6] hover:bg-[#393F3F]'
-                }`}
-              >
-                <Columns2 className="h-2.5 w-2.5" />
-                <span>{activeColumnGroup ? 'Stack' : '2 Col'}</span>
-              </button>
-              <button
-                type="button"
-                onMouseDown={(e) => {
-                  // Keep the caret inside the active contentEditable before splitting
-                  e.preventDefault();
-                }}
-                onClick={() => activeEditHandleRef.current?.splitAtCaret()}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer bg-[#77817F] text-[#000000] hover:bg-[#5E6467] hover:text-[#F4F6F4]"
-              >
-                <Scissors className="h-2.5 w-2.5" />
-                <span>Split</span>
-              </button>
-            </>
-          )}
         </div>
       ) : null;
 
@@ -2214,6 +1935,7 @@ export function PaperStage({
     }
 
     if (block.type === 'pageBreak') {
+      const targetPageNum = manualBreakPageNums[block.id];
       return (
         <div
           key={block.id}
@@ -2226,20 +1948,20 @@ export function PaperStage({
           {dragHandle}
           {deleteHint}
           {formatBar}
-          <div className="no-print flex items-center gap-3">
+          <div className="no-print flex items-center gap-3 rounded-xs bg-[#252F2F]/[0.05] px-2 py-1">
             <div
-              className="flex-1 border-t border-dashed"
-              style={{ borderColor: 'rgba(82, 96, 110, 0.45)' }}
+              className="flex-1 border-t-2 border-dashed"
+              style={{ borderColor: '#252F2F' }}
             />
             <span
-              className="font-mono-tabular text-[10px] tracking-wider"
-              style={{ color: '#52606E' }}
+              className="font-mono-tabular whitespace-nowrap text-[10px] font-semibold tracking-wide"
+              style={{ color: '#252F2F' }}
             >
-              PAGE BREAK
+              {targetPageNum ? `PAGE BREAK → PAGE ${targetPageNum}` : 'PAGE BREAK'}
             </span>
             <div
-              className="flex-1 border-t border-dashed"
-              style={{ borderColor: 'rgba(82, 96, 110, 0.45)' }}
+              className="flex-1 border-t-2 border-dashed"
+              style={{ borderColor: '#252F2F' }}
             />
           </div>
         </div>
@@ -2282,7 +2004,7 @@ export function PaperStage({
     );
   };
 
-  // Resolve active inline selection info for the pinned top toolbar
+  // Resolve active inline selection & active Format block info for the pinned top toolbar
   const pinnedTarget =
     toolMode === 'edit' && activeEditSelection
       ? activeEditSelection
@@ -2292,6 +2014,94 @@ export function PaperStage({
   const pinnedTargetBlock = pinnedTarget
     ? doc.blocks.find((b) => b.id === pinnedTarget.blockId)
     : undefined;
+  const activeFormatDocBlock =
+    toolMode === 'format' && activeFormatBlockId
+      ? doc.blocks.find((b) => b.id === activeFormatBlockId && !b.hidden)
+      : undefined;
+
+  const activeFormatBlockInfo: ActiveFormatBlockToolbarInfo | null = useMemo(() => {
+    if (!activeFormatDocBlock) return null;
+    const b = activeFormatDocBlock;
+    const supportsFont =
+      b.type === 'heading' ||
+      b.type === 'paragraph' ||
+      b.type === 'blockquote' ||
+      b.type === 'list' ||
+      b.type === 'table';
+    const supportsHeading =
+      b.type === 'paragraph' || b.type === 'blockquote' || b.type === 'heading';
+    const supportsAlign =
+      b.type === 'heading' ||
+      b.type === 'paragraph' ||
+      b.type === 'blockquote' ||
+      b.type === 'list' ||
+      b.type === 'image';
+    const supportsList =
+      b.type === 'paragraph' || b.type === 'blockquote' || b.type === 'list';
+    const effectiveFont: FontChoice =
+      supportsFont && 'font' in b && b.font
+        ? b.font
+        : b.type === 'heading'
+          ? resolvedHeadingFont
+          : b.type === 'table'
+            ? 'sans'
+            : settings.fontFamily;
+    const effectiveAlign: TextAlignment =
+      b.type === 'image'
+        ? b.align ?? settings.imageAlignment
+        : supportsAlign && 'align' in b
+          ? b.align ?? settings.bodyAlignment
+          : 'left';
+    const effectiveBulletStyle: ListBulletStyle =
+      b.type === 'list' ? b.bulletStyle ?? settings.listBulletStyle : settings.listBulletStyle;
+    const effectiveBulletCode =
+      b.type === 'list'
+        ? b.bulletCode !== undefined
+          ? b.bulletCode
+          : settings.listBulletCode
+        : settings.listBulletCode;
+    return {
+      id: b.id,
+      supportsFont,
+      effectiveFont,
+      blockFont: supportsFont && 'font' in b ? b.font : undefined,
+      supportsHeading,
+      headingLevel:
+        b.type === 'heading' && (b.level === 2 || b.level === 3) ? b.level : null,
+      supportsAlign,
+      effectiveAlign,
+      blockAlign: supportsAlign && 'align' in b ? b.align : undefined,
+      isImage: b.type === 'image',
+      hasCaption: b.type === 'image' && Boolean(b.caption),
+      captionAlign: b.type === 'image' ? b.captionAlign ?? settings.captionAlignment : 'center',
+      rawCaptionAlign: b.type === 'image' ? b.captionAlign : undefined,
+      supportsList,
+      isBulletList: b.type === 'list' && !b.ordered,
+      isNumberedList: b.type === 'list' && b.ordered,
+      effectiveBulletStyle,
+      effectiveBulletCode,
+      isMultiSelected: selectedFormatSet.has(b.id) && activeSelectedIds.length > 1,
+      multiSelectedCount: activeSelectedIds.length,
+    };
+  }, [
+    activeFormatDocBlock,
+    activeSelectedIds.length,
+    resolvedHeadingFont,
+    selectedFormatSet,
+    settings,
+  ]);
+
+  const activeFormatSupportsStyle = Boolean(
+    activeFormatDocBlock &&
+      (activeFormatDocBlock.type === 'heading' ||
+        activeFormatDocBlock.type === 'paragraph' ||
+        activeFormatDocBlock.type === 'blockquote' ||
+        activeFormatDocBlock.type === 'list' ||
+        activeFormatDocBlock.type === 'table')
+  );
+  const canToggleBlockStyle =
+    !pinnedTarget && toolMode === 'format' && activeFormatSupportsStyle;
+
   const pinnedKey = pinnedTarget
     ? pinnedTarget.itemIndex !== undefined
       ? `${pinnedTarget.blockId}:${pinnedTarget.itemIndex}`
@@ -2313,9 +2123,23 @@ export function PaperStage({
       ? pinnedTargetBlock.italic ?? pinnedTargetBlock.type === 'blockquote'
       : false;
   const pinnedBaseMono = pinnedBaseFont === 'mono';
+
+  const blockBoldActive =
+    canToggleBlockStyle && activeFormatDocBlock && 'bold' in activeFormatDocBlock
+      ? activeFormatDocBlock.bold ?? activeFormatDocBlock.type === 'heading'
+      : false;
+  const blockItalicActive =
+    canToggleBlockStyle && activeFormatDocBlock && 'italic' in activeFormatDocBlock
+      ? activeFormatDocBlock.italic ?? activeFormatDocBlock.type === 'blockquote'
+      : false;
+  const blockMonoActive =
+    canToggleBlockStyle && activeFormatBlockInfo
+      ? activeFormatBlockInfo.effectiveFont === 'mono'
+      : false;
+
   const pinnedBoldActive = pinnedTarget
     ? isRangeFullyStyled(pinnedMarks, pinnedTarget.start, pinnedTarget.end, 'bold', pinnedBaseBold)
-    : false;
+    : blockBoldActive;
   const pinnedItalicActive = pinnedTarget
     ? isRangeFullyStyled(
         pinnedMarks,
@@ -2324,10 +2148,10 @@ export function PaperStage({
         'italic',
         pinnedBaseItalic
       )
-    : false;
+    : blockItalicActive;
   const pinnedMonoActive = pinnedTarget
     ? isRangeFullyStyled(pinnedMarks, pinnedTarget.start, pinnedTarget.end, 'mono', pinnedBaseMono)
-    : false;
+    : blockMonoActive;
   const pinnedActiveLink = pinnedTarget
     ? getRangeLink(pinnedMarks, pinnedTarget.start, pinnedTarget.end)
     : undefined;
@@ -2344,10 +2168,35 @@ export function PaperStage({
         toolMode={toolMode}
         onChangeToolMode={onChangeToolMode}
         hasSelection={Boolean(pinnedTarget)}
+        canToggleBlockStyle={canToggleBlockStyle}
         isBoldActive={pinnedBoldActive}
         isItalicActive={pinnedItalicActive}
         isMonoActive={pinnedMonoActive}
         activeLink={pinnedActiveLink}
+        activeFormatBlock={activeFormatBlockInfo}
+        onSetBlockFont={(font) => {
+          if (activeFormatBlockInfo) onSetBlockFont(activeFormatBlockInfo.id, font);
+        }}
+        onSetBlockHeading={(level) => {
+          if (activeFormatBlockInfo) onSetBlockHeading(activeFormatBlockInfo.id, level);
+        }}
+        onSetBlockAlign={(align) => {
+          if (activeFormatBlockInfo) onSetBlockAlign(activeFormatBlockInfo.id, align);
+        }}
+        onSetImageCaptionAlign={(align) => {
+          if (activeFormatBlockInfo) onSetImageCaptionAlign(activeFormatBlockInfo.id, align);
+        }}
+        onSetBlockListFormat={(format) => {
+          if (!activeFormatBlockInfo) return;
+          if (activeFormatBlockInfo.isMultiSelected && activeFormatBlockInfo.multiSelectedCount > 1) {
+            applyBatchList(format);
+          } else {
+            onSetBlockListFormat(activeFormatBlockInfo.id, format);
+          }
+        }}
+        onSetListBullet={(style, code) => {
+          if (activeFormatBlockInfo) onSetListBullet(activeFormatBlockInfo.id, style, code);
+        }}
         onToggleStyle={(prop) => {
           if (toolMode === 'edit') {
             activeEditHandleRef.current?.applyInlineStyle(prop);
@@ -2365,6 +2214,19 @@ export function PaperStage({
               prop,
               pendingStyle.itemIndex
             );
+          } else if (toolMode === 'format' && activeFormatDocBlock && activeFormatSupportsStyle) {
+            if (prop === 'bold') {
+              onToggleBlockBold(activeFormatDocBlock.id);
+            } else if (prop === 'italic') {
+              onToggleBlockItalic(activeFormatDocBlock.id);
+            } else if (prop === 'mono') {
+              const currentFont =
+                'font' in activeFormatDocBlock ? activeFormatDocBlock.font : undefined;
+              onSetBlockFont(
+                activeFormatDocBlock.id,
+                currentFont === 'mono' ? undefined : 'mono'
+              );
+            }
           }
         }}
         onPrepareLink={() => {
@@ -2473,158 +2335,30 @@ export function PaperStage({
                     : 'mode-highlight'
             }`}
           >
-          {/* Subtle non-printing guide marking approximate US Letter page breaks */}
-          <div
-            aria-hidden="true"
-            className="no-print pointer-events-none absolute"
-            style={{
-              top: 'var(--doc-margin-in)',
-              bottom: 'var(--doc-margin-in)',
-              left: 'var(--doc-margin-in)',
-              right: 'var(--doc-margin-in)',
-              backgroundImage:
-                'repeating-linear-gradient(to bottom, transparent 0, transparent calc(11in - 2 * var(--doc-margin-in) - 1px), rgba(82, 96, 110, 0.24) calc(11in - 2 * var(--doc-margin-in) - 1px), rgba(82, 96, 110, 0.24) calc(11in - 2 * var(--doc-margin-in)))',
-            }}
-          />
-          {/* Floating Inline Bold / Italic / Mono Selection Popover (Format mode) */}
-          {pendingStyle && toolMode === 'format' && (() => {
-            const key =
-              pendingStyle.itemIndex !== undefined
-                ? `${pendingStyle.blockId}:${pendingStyle.itemIndex}`
-                : pendingStyle.blockId;
-            const marks = stylesByBlock.get(key) || [];
-            const isBoldActive = isRangeFullyStyled(
-              marks,
-              pendingStyle.start,
-              pendingStyle.end,
-              'bold',
-              pendingStyle.baseBold
-            );
-            const isItalicActive = isRangeFullyStyled(
-              marks,
-              pendingStyle.start,
-              pendingStyle.end,
-              'italic',
-              pendingStyle.baseItalic
-            );
-            const isMonoActive = isRangeFullyStyled(
-              marks,
-              pendingStyle.start,
-              pendingStyle.end,
-              'mono',
-              pendingStyle.baseMono
-            );
-            const hasOverride = marks.some(
-              (m) => m.end > pendingStyle.start && m.start < pendingStyle.end
-            );
-            const triggerFormatToggle = (prop: InlineStyleProp) => {
-              pendingFormatSelectionRef.current = {
-                blockId: pendingStyle.blockId,
-                itemIndex: pendingStyle.itemIndex,
-                start: pendingStyle.start,
-                end: pendingStyle.end,
-              };
-              onToggleInlineStyle(
-                pendingStyle.blockId,
-                pendingStyle.start,
-                pendingStyle.end,
-                prop,
-                pendingStyle.itemIndex
-              );
-            };
-            const btnClass = (active: boolean) =>
-              `inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                active
-                  ? 'bg-[#77817F] text-[#000000]'
-                  : 'text-[#d6dad6] hover:bg-[#393F3F]'
-              }`;
-            return (
+          {/* Crisp, zoom-safe non-printing page-cut guides (reset after every manual page break) */}
+          {pageGuides.map((guide) => (
+            <div
+              key={`page-cut-${guide.pageNum}-${guide.topPx}`}
+              aria-hidden="true"
+              className="no-print pointer-events-none absolute left-0 right-0 z-10 flex items-center"
+              style={{ top: `${guide.topPx}px`, transform: 'translateY(-50%)' }}
+            >
               <div
-                className="no-print absolute z-30 inline-flex items-center gap-1 rounded-md border px-1.5 py-1 shadow-xl font-sans-ui"
+                className="w-full border-t-[1.5px] border-dashed"
+                style={{ borderColor: 'rgba(37, 47, 47, 0.55)' }}
+              />
+              <span
+                className="font-mono-tabular absolute right-2 rounded-xs border px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wide"
                 style={{
-                  top: pendingStyle.top,
-                  left: pendingStyle.left,
-                  backgroundColor: 'var(--sidebar)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--foreground)',
+                  backgroundColor: '#FCFDFB',
+                  borderColor: 'rgba(37, 47, 47, 0.45)',
+                  color: '#252F2F',
                 }}
-                onMouseDown={(e) => e.preventDefault()}
-                onMouseUp={(e) => e.stopPropagation()}
-                onClick={(e) => e.stopPropagation()}
               >
-                <button
-                  type="button"
-                  onClick={() => triggerFormatToggle('bold')}
-                  title={isBoldActive ? 'Unbold selection' : 'Bold selection'}
-                  aria-label="Bold selected text"
-                  aria-pressed={isBoldActive}
-                  className={btnClass(isBoldActive)}
-                >
-                  <Bold className="h-3.5 w-3.5" />
-                  <span>Bold</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => triggerFormatToggle('italic')}
-                  title={isItalicActive ? 'Remove italic from selection' : 'Italicize selection'}
-                  aria-label="Italicize selected text"
-                  aria-pressed={isItalicActive}
-                  className={btnClass(isItalicActive)}
-                >
-                  <Italic className="h-3.5 w-3.5" />
-                  <span>Italic</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => triggerFormatToggle('mono')}
-                  title={
-                    isMonoActive
-                      ? 'Remove monospace from selection'
-                      : 'Monospace selection (Ctrl/Cmd+Shift+M)'
-                  }
-                  aria-label="Monospace selected text"
-                  aria-pressed={isMonoActive}
-                  className={btnClass(isMonoActive)}
-                >
-                  <span className="font-mono-tabular text-[11px] font-semibold leading-none">M</span>
-                  <span>Mono</span>
-                </button>
-                {hasOverride && (
-                  <>
-                    <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClearInlineStyle(
-                          pendingStyle.blockId,
-                          pendingStyle.start,
-                          pendingStyle.end,
-                          pendingStyle.itemIndex
-                        );
-                        setPendingStyle(null);
-                        window.getSelection()?.removeAllRanges();
-                      }}
-                      className="rounded px-1.5 py-1 text-[11px] text-[#a6aea8] transition-colors hover:bg-[#393F3F] hover:text-[#d6dad6] cursor-pointer"
-                    >
-                      Clear
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPendingStyle(null);
-                    window.getSelection()?.removeAllRanges();
-                  }}
-                  aria-label="Close selection toolbar"
-                  className="rounded p-1 hover:bg-[#393F3F] cursor-pointer"
-                  style={{ color: 'var(--muted-foreground)' }}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            );
-          })()}
+                PAGE {guide.pageNum}
+              </span>
+            </div>
+          ))}
 
           {/* Floating Highlight + Note Popover */}
           {pending && (
@@ -2864,7 +2598,7 @@ export function PaperStage({
                         nodes.push(
                           <div
                             key={`col-${cg}`}
-                            className="print-two-col-grid my-2 grid grid-cols-1 items-start gap-x-8 gap-y-2 md:grid-cols-2"
+                            className="print-two-col-grid my-2 grid grid-cols-1 items-start gap-x-8 gap-y-2 md:grid-cols-2 min-w-0 max-w-full"
                           >
                             {renderBlock(current)}
                             {renderBlock(next)}

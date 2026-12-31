@@ -77,7 +77,29 @@
   font-family: var(--doc-font-family);
   font-size: var(--doc-font-size);
   line-height: var(--doc-line-height);
+  overflow-wrap: anywhere;
+  word-break: break-word;
   box-shadow: 0 22px 60px rgba(15, 22, 22, 0.34), 0 2px 10px rgba(15, 22, 22, 0.18);
+}
+
+.paper-sheet pre,
+.paper-sheet code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+}
+
+.paper-sheet table {
+  width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+}
+
+.paper-sheet th,
+.paper-sheet td {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .paper-prose-container {
@@ -86,6 +108,7 @@
 
 .paper-letter-wrap {
   width: 8.5in;
+  max-width: none;
   margin-left: auto;
   margin-right: auto;
 }
@@ -102,6 +125,12 @@
   grid-template-columns: minmax(0, 1fr) 2in;
   column-gap: 0.3in;
   row-gap: 1.5rem;
+}
+
+.paper-margin-grid > *,
+.print-two-col-grid > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .paper-figure img {
@@ -287,6 +316,33 @@ input[type="range"].studio-slider::-moz-range-thumb {
     width: 100% !important;
     max-width: 100% !important;
     min-height: 0 !important;
+    overflow: visible !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+  }
+
+  .paper-sheet pre,
+  .paper-sheet code {
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+    overflow: visible !important;
+  }
+
+  .paper-table-wrap {
+    overflow: visible !important;
+  }
+
+  .paper-sheet table {
+    width: 100% !important;
+    max-width: 100% !important;
+    table-layout: fixed !important;
+  }
+
+  .paper-sheet th,
+  .paper-sheet td {
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
   }
 
   .paper-prose-container,
