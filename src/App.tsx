@@ -54,16 +54,23 @@ interface ToastState {
 }
 
 function makeSnapshot(doc: DocumentRecord): HistorySnapshot {
+  const clone = <T,>(value: T): T => {
+    try {
+      return structuredClone(value);
+    } catch {
+      return JSON.parse(JSON.stringify(value)) as T;
+    }
+  };
   return {
-    metadata: structuredClone(doc.metadata),
-    blocks: structuredClone(doc.blocks),
-    highlights: structuredClone(doc.highlights),
-    textStyles: structuredClone(doc.textStyles ?? []),
+    metadata: clone(doc.metadata),
+    blocks: clone(doc.blocks),
+    highlights: clone(doc.highlights),
+    textStyles: clone(doc.textStyles ?? []),
   };
 }
 
 function sanitizePdfBasename(title: string): string {
-  const cleaned = title
+  const cleaned = String(title || '')
     .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -202,7 +209,8 @@ export default function App() {
 
   // Keep @page letter margins and discrete page numbers in sync with the on-screen 8.5x11 sheet
   useEffect(() => {
-    const safeMargin = Math.min(1.5, Math.max(0.25, settings.pageMarginIn));
+    const rawMargin = Number.isFinite(settings.pageMarginIn) ? settings.pageMarginIn : 0.6;
+    const safeMargin = Math.min(1.5, Math.max(0.25, rawMargin));
     const styleId = 'ampersand-print-page-style';
     let el = document.getElementById(styleId) as HTMLStyleElement | null;
     if (!el) {
@@ -351,8 +359,25 @@ export default function App() {
       const latest = docRef.current;
       if (!latest) return;
       flushPersistDoc(latest);
+      const printTitle = sanitizePdfBasename(latest.metadata?.title ?? '');
+
+      const desktopSavePdf = window.ampersandDesktop?.savePdf;
+      if (desktopSavePdf) {
+        void desktopSavePdf(printTitle)
+          .then((res) => {
+            if (res?.ok && !res.canceled) {
+              showToast(`Saved ${res.filename || `${printTitle}.pdf`}.`);
+            } else if (res && !res.ok) {
+              showToast(res.error || 'Could not save PDF.');
+            }
+          })
+          .catch(() => {
+            showToast('Could not save PDF.');
+          });
+        return;
+      }
+
       const previousTitle = document.title;
-      const printTitle = sanitizePdfBasename(latest.metadata.title);
       document.title = printTitle;
 
       let restored = false;
@@ -365,11 +390,13 @@ export default function App() {
       window.addEventListener('afterprint', restoreTitle, { once: true });
       try {
         window.print();
+      } catch {
+        showToast('Unable to open the print dialog in this browser.');
       } finally {
         window.setTimeout(restoreTitle, 1000);
       }
     });
-  }, [flushPersistDoc]);
+  }, [flushPersistDoc, showToast]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -2145,7 +2172,7 @@ export default function App() {
 
   return (
     <div
-      className="flex min-h-screen flex-col"
+      className="print-shell flex min-h-screen flex-col"
       style={{ backgroundColor: 'var(--background)' }}
     >
       <TopBar
@@ -2190,7 +2217,7 @@ export default function App() {
           />
         </main>
       ) : (
-        <main className="flex flex-1 min-h-[calc(100vh-3.5rem)]">
+        <main className="print-shell flex flex-1 min-h-[calc(100vh-3.5rem)]">
           <ControlSidebar
             toolMode={toolMode}
             canUndo={past.length > 0}

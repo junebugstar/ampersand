@@ -274,3 +274,19 @@ export interface RecentDocEntry {
   wordCount: number;
   record: DocumentRecord;
 }
+
+export interface AmpersandDesktopSavePdfResult {
+  ok: boolean;
+  canceled?: boolean;
+  filename?: string;
+  error?: string;
+}
+
+declare global {
+  interface Window {
+    ampersandDesktop?: {
+      savePdf: (defaultTitle: string) => Promise<AmpersandDesktopSavePdfResult>;
+    };
+  }
+}
+

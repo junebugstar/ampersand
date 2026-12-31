@@ -360,7 +360,7 @@ export function ControlSidebar({
               Page margins
             </label>
             <span className="font-mono-tabular" style={{ color: 'var(--foreground)' }}>
-              {settings.pageMarginIn.toFixed(2)} in
+              {(Number.isFinite(settings.pageMarginIn) ? settings.pageMarginIn : 0.6).toFixed(2)} in
             </span>
           </div>
           <input
@@ -369,7 +369,7 @@ export function ControlSidebar({
             min={0.25}
             max={1.5}
             step={0.05}
-            value={settings.pageMarginIn}
+            value={Number.isFinite(settings.pageMarginIn) ? settings.pageMarginIn : 0.6}
             onChange={(e) =>
               onUpdateSettings({
                 pageMarginIn: Math.round(Number(e.target.value) * 100) / 100,
@@ -583,7 +583,7 @@ export function ControlSidebar({
             })}
           </div>
           <p className="mt-1.5 text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
-            {HIGHLIGHT_SWATCHES[activeHighlightColor].label} · {HIGHLIGHT_SWATCHES[activeHighlightColor].hex}
+            {(HIGHLIGHT_SWATCHES[activeHighlightColor] ?? HIGHLIGHT_SWATCHES.moss).label} · {(HIGHLIGHT_SWATCHES[activeHighlightColor] ?? HIGHLIGHT_SWATCHES.moss).hex}
           </p>
         </div>
 
@@ -619,7 +619,7 @@ export function ControlSidebar({
                   >
                     <span
                       className="inline-block rounded-xs px-1 py-0.5 text-[11px] leading-snug line-clamp-2 text-[#000000]"
-                      style={{ backgroundColor: HIGHLIGHT_SWATCHES[hl.color].hex }}
+                      style={{ backgroundColor: (HIGHLIGHT_SWATCHES[hl.color] ?? HIGHLIGHT_SWATCHES.moss).hex }}
                     >
                       {index + 1}. “{hl.quote}”
                     </span>

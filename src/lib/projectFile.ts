@@ -93,17 +93,25 @@ export function parseProjectFile(raw: string): {
       Boolean(b && typeof b === 'object' && typeof b.id === 'string' && VALID_BLOCK_TYPES.has(b.type))
   );
 
+  const VALID_HIGHLIGHT_COLORS = new Set(['mauve', 'moss', 'mist', 'stone']);
   const highlights = Array.isArray(docCandidate.highlights)
-    ? docCandidate.highlights.filter(
-        (h) =>
-          Boolean(
-            h &&
-              typeof h.id === 'string' &&
-              typeof h.blockId === 'string' &&
-              typeof h.start === 'number' &&
-              typeof h.end === 'number'
-          )
-      )
+    ? docCandidate.highlights
+        .filter(
+          (h) =>
+            Boolean(
+              h &&
+                typeof h.id === 'string' &&
+                typeof h.blockId === 'string' &&
+                typeof h.start === 'number' &&
+                typeof h.end === 'number'
+            )
+        )
+        .map((h) => ({
+          ...h,
+          color: VALID_HIGHLIGHT_COLORS.has(h.color) ? h.color : ('moss' as const),
+          quote: typeof h.quote === 'string' ? h.quote : '',
+          note: typeof h.note === 'string' ? h.note : '',
+        }))
     : [];
 
   const textStyles = Array.isArray(docCandidate.textStyles)

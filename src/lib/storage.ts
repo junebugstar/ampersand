@@ -90,10 +90,32 @@ export function loadRecentDocs(): RecentDocEntry[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (entry): entry is RecentDocEntry =>
-        Boolean(entry && typeof entry.id === 'string' && entry.record && Array.isArray(entry.record.blocks))
-    );
+    return parsed
+      .filter(
+        (entry): entry is RecentDocEntry =>
+          Boolean(
+            entry &&
+              typeof entry.id === 'string' &&
+              entry.record &&
+              entry.record.metadata &&
+              typeof entry.record.metadata === 'object' &&
+              Array.isArray(entry.record.blocks)
+          )
+      )
+      .map((entry) => ({
+        ...entry,
+        record: {
+          ...entry.record,
+          highlights: Array.isArray(entry.record.highlights)
+            ? entry.record.highlights.map((h) => ({
+                ...h,
+                quote: typeof h.quote === 'string' ? h.quote : '',
+                note: typeof h.note === 'string' ? h.note : '',
+              }))
+            : [],
+          textStyles: Array.isArray(entry.record.textStyles) ? entry.record.textStyles : [],
+        },
+      }));
   } catch {
     return [];
   }

@@ -296,6 +296,13 @@ input[type="range"].studio-slider::-moz-range-thumb {
     display: none !important;
   }
 
+  .print-shell {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
   .print-stage {
     display: block !important;
     padding: 0 !important;

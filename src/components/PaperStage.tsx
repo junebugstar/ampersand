@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ElementType, ReactNode } from 'react';
 import {
   computeSelectionOffsets,
   getElementPlainText,
@@ -140,6 +140,87 @@ interface InlineStyleSelection {
   boldWeight: 600 | 700;
 }
 
+function PlainEditable({
+  as: Tag,
+  text,
+  placeholder,
+  className,
+  style,
+  allowMultiline = true,
+  onCommit,
+}: {
+  as: ElementType;
+  text: string;
+  placeholder?: string;
+  className?: string;
+  style?: CSSProperties;
+  allowMultiline?: boolean;
+  onCommit: (next: string) => void;
+}) {
+  const elRef = useRef<HTMLElement | null>(null);
+  const isFocusedRef = useRef(false);
+  const skipCommitRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const el = elRef.current;
+    if (!el || isFocusedRef.current) return;
+    const display = text || placeholder || '';
+    if (el.textContent !== display) {
+      el.textContent = display;
+    }
+  }, [text, placeholder]);
+
+  return (
+    <Tag
+      ref={elRef}
+      contentEditable
+      suppressContentEditableWarning
+      data-editable="true"
+      className={className}
+      style={style}
+      onFocus={(e: React.FocusEvent<HTMLElement>) => {
+        isFocusedRef.current = true;
+        if (!text && placeholder && e.currentTarget.textContent === placeholder) {
+          e.currentTarget.textContent = '';
+        }
+      }}
+      onBlur={(e: React.FocusEvent<HTMLElement>) => {
+        isFocusedRef.current = false;
+        if (skipCommitRef.current) {
+          skipCommitRef.current = false;
+          return;
+        }
+        const next = getElementPlainText(e.currentTarget);
+        if (!next && placeholder && !text) {
+          e.currentTarget.textContent = placeholder;
+          return;
+        }
+        if (next !== text) {
+          onCommit(next);
+        }
+      }}
+      onPaste={(e: React.ClipboardEvent<HTMLElement>) => {
+        e.preventDefault();
+        const plain = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
+        insertPlainTextAtCaret(plain);
+      }}
+      onKeyDown={(e: React.KeyboardEvent<HTMLElement>) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          skipCommitRef.current = true;
+          e.currentTarget.textContent = text || placeholder || '';
+          e.currentTarget.blur();
+          return;
+        }
+        if (e.key === 'Enter' && allowMultiline) {
+          e.preventDefault();
+          insertPlainTextAtCaret('\n');
+        }
+      }}
+    />
+  );
+}
+
 function ImageWithFallback({
   src,
   alt,
@@ -239,7 +320,7 @@ function renderStyledSegments(
     );
 
     if (run.color) {
-      const swatch = HIGHLIGHT_SWATCHES[run.color];
+      const swatch = HIGHLIGHT_SWATCHES[run.color] ?? HIGHLIGHT_SWATCHES.moss;
       return (
         <mark
           key={`${run.hlId ?? 'hl'}-${idx}`}
@@ -572,7 +653,7 @@ export function PaperStage({
   const { visibleHighlights, notesWithText, noteNumberById } = useMemo(() => {
     const visibleBlockIds = new Set(visibleBlocks.map((b) => b.id));
     const list = doc.highlights.filter((h) => visibleBlockIds.has(h.blockId));
-    const withNotes = list.filter((h) => h.note.trim().length > 0);
+    const withNotes = list.filter((h) => (h.note ?? '').trim().length > 0);
     const numMap = new Map<string, number>();
     if (settings.notesPlacement !== 'hidden') {
       withNotes.forEach((h, idx) => numMap.set(h.id, idx + 1));
@@ -735,7 +816,8 @@ export function PaperStage({
 
   const showMarginNotes = settings.notesPlacement === 'margin' && notesWithText.length > 0;
   const showFootnotes = settings.notesPlacement === 'footnotes' && notesWithText.length > 0;
-  const safeMarginIn = Math.min(1.5, Math.max(0.25, settings.pageMarginIn));
+  const rawMarginIn = Number.isFinite(settings.pageMarginIn) ? settings.pageMarginIn : 0.6;
+  const safeMarginIn = Math.min(1.5, Math.max(0.25, rawMarginIn));
 
   const styleVars = {
     '--doc-font-family':
@@ -758,15 +840,21 @@ export function PaperStage({
     if (!sheet) return;
     let rafId: number | null = null;
     const measure = () => {
+      if (window.matchMedia?.('print').matches) return;
       const marginPx = safeMarginIn * 96;
       const printableH = Math.max(200, (11 - 2 * safeMarginIn) * 96);
       const sheetH = sheet.offsetHeight;
+      if (!Number.isFinite(sheetH) || sheetH <= 0 || !Number.isFinite(printableH) || printableH <= 0) {
+        return;
+      }
       const getTopRelativeToSheet = (el: HTMLElement): number => {
         let top = 0;
         let curr: HTMLElement | null = el;
-        while (curr && curr !== sheet) {
+        let steps = 0;
+        while (curr && curr !== sheet && steps < 64) {
           top += curr.offsetTop;
           curr = curr.offsetParent as HTMLElement | null;
+          steps += 1;
         }
         return top;
       };
@@ -784,13 +872,15 @@ export function PaperStage({
       const nextManualNums: Record<string, number> = {};
       let pageNum = 1;
       let cursor = marginPx;
+      let guard = 0;
 
       for (const br of breaks) {
         let cut = cursor + printableH;
-        while (cut < br.top - 16) {
+        while (cut < br.top - 16 && guard < 500) {
           pageNum += 1;
           nextGuides.push({ topPx: Math.round(cut), pageNum });
           cut += printableH;
+          guard += 1;
         }
         pageNum += 1;
         if (br.id) nextManualNums[br.id] = pageNum;
@@ -799,10 +889,11 @@ export function PaperStage({
 
       let cut = cursor + printableH;
       const contentBottom = sheetH - marginPx;
-      while (cut < contentBottom - 8) {
+      while (cut < contentBottom - 8 && guard < 500) {
         pageNum += 1;
         nextGuides.push({ topPx: Math.round(cut), pageNum });
         cut += printableH;
+        guard += 1;
       }
 
       setPageGuides((prev) => {
@@ -852,42 +943,6 @@ export function PaperStage({
   if (metadata.showSourceUrl && metadata.sourceUrl.trim()) {
     metaItems.push({ key: 'source', value: metadata.sourceUrl.trim(), mono: true });
   }
-
-  const renderEditableTextProps = (
-    currentText: string,
-    onCommit: (next: string) => void,
-    options?: { allowMultiline?: boolean }
-  ) =>
-    toolMode === 'edit'
-      ? {
-          contentEditable: true,
-          suppressContentEditableWarning: true,
-          'data-editable': 'true',
-          onBlur: (e: React.FocusEvent<HTMLElement>) => {
-            const next = getElementPlainText(e.currentTarget);
-            if (next !== currentText) {
-              onCommit(next);
-            }
-          },
-          onPaste: (e: React.ClipboardEvent<HTMLElement>) => {
-            e.preventDefault();
-            const plain = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
-            insertPlainTextAtCaret(plain);
-          },
-          onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              e.currentTarget.textContent = currentText;
-              e.currentTarget.blur();
-              return;
-            }
-            if (e.key === 'Enter' && options?.allowMultiline !== false) {
-              e.preventDefault();
-              insertPlainTextAtCaret('\n');
-            }
-          },
-        }
-      : {};
 
   const fontFamilyCss = (choice: FontChoice | undefined) =>
     choice === 'serif'
@@ -1581,22 +1636,39 @@ export function PaperStage({
                 )}
               </p>
             )}
-            {(block.attribution || toolMode === 'edit') && (
-              <footer
-                className="mt-2 text-[0.8em]"
-                style={{
-                  color: '#52606E',
-                  fontFamily: fontFamilyCss(settings.metaFont),
-                  fontWeight: 400,
-                  fontStyle: 'normal',
-                }}
-                {...renderEditableTextProps(block.attribution || '', (next) =>
-                  onEditBlockAttribution(block.id, next)
-                )}
-              >
-                {block.attribution ? `— ${block.attribution}` : 'Add attribution…'}
-              </footer>
-            )}
+            {(block.attribution || toolMode === 'edit') &&
+              (toolMode === 'edit' ? (
+                <PlainEditable
+                  as="footer"
+                  text={block.attribution ? `— ${block.attribution}` : ''}
+                  placeholder="Add attribution…"
+                  className="mt-2 text-[0.8em]"
+                  style={{
+                    color: '#52606E',
+                    fontFamily: fontFamilyCss(settings.metaFont),
+                    fontWeight: 400,
+                    fontStyle: 'normal',
+                  }}
+                  onCommit={(next) =>
+                    onEditBlockAttribution(
+                      block.id,
+                      next === 'Add attribution…' ? '' : next
+                    )
+                  }
+                />
+              ) : (
+                <footer
+                  className="mt-2 text-[0.8em]"
+                  style={{
+                    color: '#52606E',
+                    fontFamily: fontFamilyCss(settings.metaFont),
+                    fontWeight: 400,
+                    fontStyle: 'normal',
+                  }}
+                >
+                  {`— ${block.attribution}`}
+                </footer>
+              ))}
           </blockquote>
         </div>
       );
@@ -1812,20 +1884,32 @@ export function PaperStage({
             alt={block.alt}
             align={currentEffectiveAlign}
           />
-          {(block.caption || toolMode === 'edit') && (
-            <figcaption
-              className={`mt-2.5 text-[0.8em] leading-relaxed ${textAlignClass(currentCaptionAlign)}`}
-              style={{
-                color: '#52606E',
-                fontFamily: fontFamilyCss(settings.metaFont),
-              }}
-              {...renderEditableTextProps(block.caption, (next) =>
-                onEditBlockCaption(block.id, next)
-              )}
-            >
-              {block.caption || 'Add caption…'}
-            </figcaption>
-          )}
+          {(block.caption || toolMode === 'edit') &&
+            (toolMode === 'edit' ? (
+              <PlainEditable
+                as="figcaption"
+                text={block.caption}
+                placeholder="Add caption…"
+                className={`mt-2.5 text-[0.8em] leading-relaxed ${textAlignClass(currentCaptionAlign)}`}
+                style={{
+                  color: '#52606E',
+                  fontFamily: fontFamilyCss(settings.metaFont),
+                }}
+                onCommit={(next) =>
+                  onEditBlockCaption(block.id, next === 'Add caption…' ? '' : next)
+                }
+              />
+            ) : (
+              <figcaption
+                className={`mt-2.5 text-[0.8em] leading-relaxed ${textAlignClass(currentCaptionAlign)}`}
+                style={{
+                  color: '#52606E',
+                  fontFamily: fontFamilyCss(settings.metaFont),
+                }}
+              >
+                {block.caption}
+              </figcaption>
+            ))}
         </figure>
       );
     }
@@ -1858,18 +1942,26 @@ export function PaperStage({
             {block.headers.length > 0 && (
               <thead>
                 <tr style={{ borderBottom: '1px solid #52606E' }}>
-                  {block.headers.map((header, colIdx) => (
-                    <th
-                      key={`${block.id}-th-${colIdx}`}
-                      className="px-3 py-2 text-left font-bold"
-                      style={{ color: '#000000' }}
-                      {...renderEditableTextProps(header, (next) =>
-                        onEditTableCell(block.id, -1, colIdx, next, true)
-                      )}
-                    >
-                      {header}
-                    </th>
-                  ))}
+                  {block.headers.map((header, colIdx) =>
+                    toolMode === 'edit' ? (
+                      <PlainEditable
+                        key={`${block.id}-th-${colIdx}`}
+                        as="th"
+                        text={header}
+                        className="px-3 py-2 text-left font-bold"
+                        style={{ color: '#000000' }}
+                        onCommit={(next) => onEditTableCell(block.id, -1, colIdx, next, true)}
+                      />
+                    ) : (
+                      <th
+                        key={`${block.id}-th-${colIdx}`}
+                        className="px-3 py-2 text-left font-bold"
+                        style={{ color: '#000000' }}
+                      >
+                        {header}
+                      </th>
+                    )
+                  )}
                 </tr>
               </thead>
             )}
@@ -1879,18 +1971,28 @@ export function PaperStage({
                   key={`${block.id}-tr-${rowIdx}`}
                   style={{ borderBottom: '1px solid rgba(82, 96, 110, 0.25)' }}
                 >
-                  {row.map((cell, colIdx) => (
-                    <td
-                      key={`${block.id}-td-${rowIdx}-${colIdx}`}
-                      className="px-3 py-2 align-top"
-                      style={{ color: '#000000' }}
-                      {...renderEditableTextProps(cell, (next) =>
-                        onEditTableCell(block.id, rowIdx, colIdx, next, false)
-                      )}
-                    >
-                      {cell}
-                    </td>
-                  ))}
+                  {row.map((cell, colIdx) =>
+                    toolMode === 'edit' ? (
+                      <PlainEditable
+                        key={`${block.id}-td-${rowIdx}-${colIdx}`}
+                        as="td"
+                        text={cell}
+                        className="px-3 py-2 align-top"
+                        style={{ color: '#000000' }}
+                        onCommit={(next) =>
+                          onEditTableCell(block.id, rowIdx, colIdx, next, false)
+                        }
+                      />
+                    ) : (
+                      <td
+                        key={`${block.id}-td-${rowIdx}-${colIdx}`}
+                        className="px-3 py-2 align-top"
+                        style={{ color: '#000000' }}
+                      >
+                        {cell}
+                      </td>
+                    )
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -1924,11 +2026,15 @@ export function PaperStage({
               fontSize: block.fontSizeScale ? `${0.82 * block.fontSizeScale}em` : undefined,
             }}
           >
-            <code
-              {...renderEditableTextProps(block.code, (next) => onEditCode(block.id, next))}
-            >
-              {block.code}
-            </code>
+            {toolMode === 'edit' ? (
+              <PlainEditable
+                as="code"
+                text={block.code}
+                onCommit={(next) => onEditCode(block.id, next)}
+              />
+            ) : (
+              <code>{block.code}</code>
+            )}
           </pre>
         </div>
       );
@@ -2163,7 +2269,7 @@ export function PaperStage({
         : undefined;
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col">
+    <div className="print-shell flex min-w-0 flex-1 flex-col">
       <PinnedToolbar
         toolMode={toolMode}
         onChangeToolMode={onChangeToolMode}
@@ -2503,19 +2609,31 @@ export function PaperStage({
               {(metadata.showTitle || metaItems.length > 0) && (
                 <header className={`mb-7 ${headerAlignClass}`}>
                   <div className="pb-5">
-                    {metadata.showTitle && (
-                      <h1
-                        className="text-[2em] font-semibold leading-[1.18] tracking-tight whitespace-pre-wrap min-h-[1.2em]"
-                        style={{
-                          color: '#000000',
-                          textWrap: 'balance',
-                          fontFamily: fontFamilyCss(resolvedHeadingFont),
-                        }}
-                        {...renderEditableTextProps(metadata.title, onEditTitle)}
-                      >
-                        {metadata.title}
-                      </h1>
-                    )}
+                    {metadata.showTitle &&
+                      (toolMode === 'edit' ? (
+                        <PlainEditable
+                          as="h1"
+                          text={metadata.title}
+                          className="text-[2em] font-semibold leading-[1.18] tracking-tight whitespace-pre-wrap min-h-[1.2em]"
+                          style={{
+                            color: '#000000',
+                            textWrap: 'balance',
+                            fontFamily: fontFamilyCss(resolvedHeadingFont),
+                          }}
+                          onCommit={onEditTitle}
+                        />
+                      ) : (
+                        <h1
+                          className="text-[2em] font-semibold leading-[1.18] tracking-tight whitespace-pre-wrap min-h-[1.2em]"
+                          style={{
+                            color: '#000000',
+                            textWrap: 'balance',
+                            fontFamily: fontFamilyCss(resolvedHeadingFont),
+                          }}
+                        >
+                          {metadata.title}
+                        </h1>
+                      ))}
 
                     {metaItems.length > 0 && (
                       <div
@@ -2636,15 +2754,15 @@ export function PaperStage({
                       <li key={hl.id} className="print-footnote-item flex items-start gap-2.5">
                         <span
                           className="font-mono-tabular mt-0.5 inline-block h-3.5 w-3.5 shrink-0 rounded-[2px] text-center text-[10px] leading-[14px] text-[#000000]"
-                          style={{ backgroundColor: HIGHLIGHT_SWATCHES[hl.color].hex }}
+                          style={{ backgroundColor: (HIGHLIGHT_SWATCHES[hl.color] ?? HIGHLIGHT_SWATCHES.moss).hex }}
                         >
                           {idx + 1}
                         </span>
                         <div className="min-w-0 flex-1">
                           <span style={{ color: '#000000' }}>{hl.note}</span>
                           <span className="block text-[0.9em]" style={{ color: '#52606E' }}>
-                            “{hl.quote.slice(0, 90)}
-                            {hl.quote.length > 90 ? '…' : ''}”
+                            “{(hl.quote ?? '').slice(0, 90)}
+                            {(hl.quote ?? '').length > 90 ? '…' : ''}”
                           </span>
                         </div>
                       </li>
@@ -2676,7 +2794,7 @@ export function PaperStage({
                     <div className="mb-1.5 flex items-center justify-between gap-2">
                       <span
                         className="font-mono-tabular inline-block rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium text-[#000000]"
-                        style={{ backgroundColor: HIGHLIGHT_SWATCHES[hl.color].hex }}
+                        style={{ backgroundColor: (HIGHLIGHT_SWATCHES[hl.color] ?? HIGHLIGHT_SWATCHES.moss).hex }}
                       >
                         Note {idx + 1}
                       </span>
