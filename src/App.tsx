@@ -11,7 +11,7 @@ import {
   parseMarkdownOrTextToDocument,
 } from './lib/cleaner.ts';
 import { parsePdfFileToDocument } from './lib/pdfImport.ts';
-import { createSampleDocument } from './lib/sampleDoc.ts';
+import { exportProjectFile, parseProjectFile } from './lib/projectFile.ts';
 import {
   clearRecentDocs,
   countDocumentWords,
@@ -23,6 +23,7 @@ import {
 } from './lib/storage.ts';
 import {
   applyInlineStyleToRange,
+  applyLinkToRange,
   clearInlineStyleInRange,
   isRangeFullyStyled,
   remapRangesForTextEdit,
@@ -35,6 +36,7 @@ import type {
   FontChoice,
   HighlightColor,
   HistorySnapshot,
+  InsertBlockKind,
   ListBulletStyle,
   RecentDocEntry,
   StyleSettings,
@@ -182,28 +184,91 @@ export default function App() {
     };
   }, []);
 
-  // Persist style settings strictly in localStorage
+  const persistTimerRef = useRef<number | null>(null);
+  const pendingPersistDocRef = useRef<DocumentRecord | null>(null);
+  const settingsTimerRef = useRef<number | null>(null);
+
+  // Debounce localStorage settings writes so sliders stay silky smooth
   useEffect(() => {
-    saveStyleSettings(settings);
+    if (settingsTimerRef.current) window.clearTimeout(settingsTimerRef.current);
+    settingsTimerRef.current = window.setTimeout(() => {
+      saveStyleSettings(settings);
+      settingsTimerRef.current = null;
+    }, 150);
+    return () => {
+      if (settingsTimerRef.current) window.clearTimeout(settingsTimerRef.current);
+    };
   }, [settings]);
 
-  // Persist active document changes into recent local documents
-  const persistDocSnapshot = useCallback((next: DocumentRecord) => {
-    setRecentDocs(saveRecentDoc(next));
+  // Keep @page letter margins and discrete page numbers in sync with the on-screen 8.5x11 sheet
+  useEffect(() => {
+    const safeMargin = Math.min(1.5, Math.max(0.25, settings.pageMarginIn));
+    const styleId = 'ampersand-print-page-style';
+    let el = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!el) {
+      el = document.createElement('style');
+      el.id = styleId;
+      document.head.appendChild(el);
+    }
+    const pageNumCss =
+      settings.pageNumberPlacement === 'header'
+        ? `@top-right { content: counter(page) " / " counter(pages); font-family: "Geist Mono", ui-monospace, monospace; font-size: 8.5pt; color: #52606E; vertical-align: bottom; padding-bottom: 0.14in; }`
+        : settings.pageNumberPlacement === 'footer'
+          ? `@bottom-center { content: counter(page) " / " counter(pages); font-family: "Geist Mono", ui-monospace, monospace; font-size: 8.5pt; color: #52606E; vertical-align: top; padding-top: 0.14in; }`
+          : '';
+    el.textContent = `@page { size: letter; margin: ${safeMargin}in; ${pageNumCss} }`;
+  }, [settings.pageMarginIn, settings.pageNumberPlacement]);
+
+  const flushPersistDoc = useCallback((override?: DocumentRecord) => {
+    if (persistTimerRef.current) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    const toSave = override ?? pendingPersistDocRef.current;
+    pendingPersistDocRef.current = null;
+    if (toSave) {
+      setRecentDocs(saveRecentDoc(toSave));
+    }
   }, []);
+
+  // Debounce localStorage serialization so typing, formatting, and spacing nudges stay instant
+  const persistDocSnapshot = useCallback((next: DocumentRecord) => {
+    pendingPersistDocRef.current = next;
+    if (persistTimerRef.current) window.clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = window.setTimeout(() => {
+      const target = pendingPersistDocRef.current;
+      pendingPersistDocRef.current = null;
+      persistTimerRef.current = null;
+      if (target) {
+        setRecentDocs(saveRecentDoc(target));
+      }
+    }, 350);
+  }, []);
+
+  useEffect(() => {
+    const onBeforeUnload = () => flushPersistDoc();
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      flushPersistDoc();
+    };
+  }, [flushPersistDoc]);
 
   const openDocument = useCallback(
     (nextDoc: DocumentRecord, notice?: string) => {
+      if (pendingPersistDocRef.current && pendingPersistDocRef.current.id !== nextDoc.id) {
+        flushPersistDoc();
+      }
       docRef.current = nextDoc;
       setDoc(nextDoc);
       setPast([]);
       setFuture([]);
       setError(null);
       setMobileControlsOpen(false);
-      persistDocSnapshot(nextDoc);
+      flushPersistDoc(nextDoc);
       if (notice) showToast(notice);
     },
-    [persistDocSnapshot, showToast]
+    [flushPersistDoc, showToast]
   );
 
   const mutateDoc = useCallback(
@@ -278,28 +343,33 @@ export default function App() {
   }, [mutateDoc, showToast]);
 
   const handlePrint = useCallback(() => {
-    if (!doc) return;
+    if (!docRef.current) return;
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    const previousTitle = document.title;
-    const printTitle = sanitizePdfBasename(doc.metadata.title);
-    document.title = printTitle;
+    window.requestAnimationFrame(() => {
+      const latest = docRef.current;
+      if (!latest) return;
+      flushPersistDoc(latest);
+      const previousTitle = document.title;
+      const printTitle = sanitizePdfBasename(latest.metadata.title);
+      document.title = printTitle;
 
-    let restored = false;
-    const restoreTitle = () => {
-      if (restored) return;
-      restored = true;
-      document.title = previousTitle;
-      window.removeEventListener('afterprint', restoreTitle);
-    };
-
-    window.addEventListener('afterprint', restoreTitle, { once: true });
-    window.setTimeout(() => {
-      window.print();
-      window.setTimeout(restoreTitle, 1500);
-    }, 60);
-  }, [doc]);
+      let restored = false;
+      const restoreTitle = () => {
+        if (restored) return;
+        restored = true;
+        document.title = previousTitle;
+        window.removeEventListener('afterprint', restoreTitle);
+      };
+      window.addEventListener('afterprint', restoreTitle, { once: true });
+      try {
+        window.print();
+      } finally {
+        window.setTimeout(restoreTitle, 1000);
+      }
+    });
+  }, [flushPersistDoc]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -332,7 +402,7 @@ export default function App() {
         return;
       }
 
-      if (!isTyping && doc && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (!isTyping && doc && !shortcutsOpen && !e.metaKey && !e.ctrlKey && !e.altKey) {
         if (e.key === '1') setToolMode('delete');
         else if (e.key === '2') setToolMode('edit');
         else if (e.key === '3') setToolMode('highlight');
@@ -342,7 +412,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [doc, handlePrint, handleRedo, handleUndo]);
+  }, [doc, handlePrint, handleRedo, handleUndo, shortcutsOpen]);
 
   const handleFetchUrl = useCallback(
     async (rawUrl: string) => {
@@ -433,14 +503,56 @@ export default function App() {
     async (file: File) => {
       setError(null);
       const lowerName = file.name.toLowerCase();
+      const isAmpersand = lowerName.endsWith('.ampersand');
       const isPdf = lowerName.endsWith('.pdf') || file.type === 'application/pdf';
-      const maxBytes = isPdf ? 25 * 1024 * 1024 : 8 * 1024 * 1024;
+      const maxBytes = isPdf ? 25 * 1024 * 1024 : 16 * 1024 * 1024;
       if (file.size > maxBytes) {
         setError(
           isPdf
             ? 'That PDF is larger than 25 MB. Try a smaller file or paste the text you need.'
-            : 'That file is larger than 8 MB. Paste the article section you need instead.'
+            : 'That file is larger than 16 MB. Try a smaller file.'
         );
+        return;
+      }
+      if (isAmpersand) {
+        try {
+          const text = await file.text();
+          const { document: importedDoc, settings: importedSettings } = parseProjectFile(text);
+          if (importedSettings) {
+            setSettings((prev) => ({
+              ...prev,
+              ...importedSettings,
+              fontSizePx:
+                typeof importedSettings.fontSizePx === 'number' &&
+                Number.isFinite(importedSettings.fontSizePx)
+                  ? Math.min(24, Math.max(12, importedSettings.fontSizePx))
+                  : prev.fontSizePx,
+              pageMarginIn:
+                typeof importedSettings.pageMarginIn === 'number' &&
+                Number.isFinite(importedSettings.pageMarginIn)
+                  ? Math.round(Math.min(1.5, Math.max(0.25, importedSettings.pageMarginIn)) * 100) / 100
+                  : prev.pageMarginIn,
+              pageNumberPlacement:
+                importedSettings.pageNumberPlacement === 'header' ||
+                importedSettings.pageNumberPlacement === 'footer' ||
+                importedSettings.pageNumberPlacement === 'none'
+                  ? importedSettings.pageNumberPlacement
+                  : prev.pageNumberPlacement,
+              imageScale:
+                typeof importedSettings.imageScale === 'number' &&
+                Number.isFinite(importedSettings.imageScale)
+                  ? Math.min(100, Math.max(0, importedSettings.imageScale))
+                  : prev.imageScale,
+            }));
+          }
+          openDocument(importedDoc, `Opened ${file.name}`);
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Could not open that .ampersand file.'
+          );
+        }
         return;
       }
       if (isPdf) {
@@ -474,15 +586,11 @@ export default function App() {
           openDocument(parsed, `Loaded ${file.name}`);
         }
       } catch {
-        setError('Could not read that file. Please select a .pdf, .html, .md, or .txt file.');
+        setError('Could not read that file. Please select an .ampersand, .pdf, .html, .md, or .txt file.');
       }
     },
     [openDocument]
   );
-
-  const handleLoadSample = useCallback(() => {
-    openDocument(createSampleDocument(), 'Sample folio opened.');
-  }, [openDocument]);
 
   const handleRemoveBlock = useCallback(
     (blockId: string) => {
@@ -901,28 +1009,166 @@ export default function App() {
     [mutateDoc, settings.fontFamily, settings.headingFont]
   );
 
+  const handleSetInlineLink = useCallback(
+    (
+      blockId: string,
+      start: number,
+      end: number,
+      url: string | null,
+      itemIndex?: number,
+      liveText?: string
+    ) => {
+      mutateDoc((current) => {
+        const target = current.blocks.find((b) => b.id === blockId);
+        if (
+          !target ||
+          (target.type !== 'heading' &&
+            target.type !== 'paragraph' &&
+            target.type !== 'blockquote' &&
+            target.type !== 'list')
+        ) {
+          return current;
+        }
+        let prevText = '';
+        let text = '';
+        let nextBlocks = current.blocks;
+        if (target.type === 'list') {
+          if (itemIndex === undefined) return current;
+          prevText = target.items[itemIndex] ?? '';
+          text = liveText !== undefined ? liveText : prevText;
+          if (liveText !== undefined && liveText !== prevText) {
+            nextBlocks = current.blocks.map((b) =>
+              b.id === blockId && b.type === 'list'
+                ? { ...b, items: b.items.map((it, i) => (i === itemIndex ? liveText : it)) }
+                : b
+            );
+          }
+        } else {
+          prevText = target.text;
+          text = liveText !== undefined ? liveText : prevText;
+          if (liveText !== undefined && liveText !== prevText) {
+            nextBlocks = current.blocks.map((b) =>
+              b.id === blockId &&
+              (b.type === 'heading' || b.type === 'paragraph' || b.type === 'blockquote')
+                ? { ...b, text: liveText }
+                : b
+            );
+          }
+        }
+
+        const remappedHighlights = remapTargetRanges(
+          current.highlights,
+          blockId,
+          itemIndex,
+          prevText,
+          text
+        );
+        const remappedStyles = remapTargetRanges(
+          current.textStyles ?? [],
+          blockId,
+          itemIndex,
+          prevText,
+          text
+        );
+
+        const resolvedHeadingFont: FontChoice =
+          settings.headingFont === 'match' ? settings.fontFamily : settings.headingFont;
+        const effectiveFont: FontChoice =
+          target.font ?? (target.type === 'heading' ? resolvedHeadingFont : settings.fontFamily);
+        const baseBold = target.bold ?? target.type === 'heading';
+        const baseItalic = target.italic ?? target.type === 'blockquote';
+        const baseMono = effectiveFont === 'mono';
+
+        const nextStyles = applyLinkToRange(
+          remappedStyles,
+          blockId,
+          itemIndex,
+          text,
+          start,
+          end,
+          url,
+          baseBold,
+          baseItalic,
+          baseMono
+        );
+
+        return {
+          ...current,
+          blocks: nextBlocks,
+          highlights: remappedHighlights,
+          textStyles: nextStyles,
+        };
+      });
+      showToast(url ? 'Link applied.' : 'Link removed.', true);
+    },
+    [mutateDoc, settings.fontFamily, settings.headingFont, showToast]
+  );
+
   const handleClearInlineStyle = useCallback(
-    (blockId: string, start: number, end: number, itemIndex?: number) => {
+    (blockId: string, start: number, end: number, itemIndex?: number, liveText?: string) => {
       mutateDoc((current) => {
         const target = current.blocks.find((b) => b.id === blockId);
         if (!target) return current;
-        const text =
-          target.type === 'list'
-            ? itemIndex !== undefined
-              ? target.items[itemIndex] ?? ''
-              : ''
-            : target.type === 'heading' || target.type === 'paragraph' || target.type === 'blockquote'
-              ? target.text
-              : '';
-        const nextStyles = clearInlineStyleInRange(
+        let prevText = '';
+        let text = '';
+        let nextBlocks = current.blocks;
+        if (target.type === 'list') {
+          if (itemIndex === undefined) return current;
+          prevText = target.items[itemIndex] ?? '';
+          text = liveText !== undefined ? liveText : prevText;
+          if (liveText !== undefined && liveText !== prevText) {
+            nextBlocks = current.blocks.map((b) =>
+              b.id === blockId && b.type === 'list'
+                ? { ...b, items: b.items.map((it, i) => (i === itemIndex ? liveText : it)) }
+                : b
+            );
+          }
+        } else if (
+          target.type === 'heading' ||
+          target.type === 'paragraph' ||
+          target.type === 'blockquote'
+        ) {
+          prevText = target.text;
+          text = liveText !== undefined ? liveText : prevText;
+          if (liveText !== undefined && liveText !== prevText) {
+            nextBlocks = current.blocks.map((b) =>
+              b.id === blockId &&
+              (b.type === 'heading' || b.type === 'paragraph' || b.type === 'blockquote')
+                ? { ...b, text: liveText }
+                : b
+            );
+          }
+        } else {
+          return current;
+        }
+        const remappedHighlights = remapTargetRanges(
+          current.highlights,
+          blockId,
+          itemIndex,
+          prevText,
+          text
+        );
+        const remappedStyles = remapTargetRanges(
           current.textStyles ?? [],
+          blockId,
+          itemIndex,
+          prevText,
+          text
+        );
+        const nextStyles = clearInlineStyleInRange(
+          remappedStyles,
           blockId,
           itemIndex,
           text,
           start,
           end
         );
-        return { ...current, textStyles: nextStyles };
+        return {
+          ...current,
+          blocks: nextBlocks,
+          highlights: remappedHighlights,
+          textStyles: nextStyles,
+        };
       });
       showToast('Inline formatting cleared.', true);
     },
@@ -1737,6 +1983,159 @@ export default function App() {
     showToast('Line separator added at end.', true);
   }, [mutateDoc, showToast]);
 
+  const handleSetBlockSpacing = useCallback(
+    (blockId: string, patch: { fontSizeScale?: number; spaceAfterPx?: number }) => {
+      mutateDoc((current) => ({
+        ...current,
+        blocks: current.blocks.map((b) => {
+          if (b.id !== blockId || b.type === 'divider' || b.type === 'pageBreak') return b;
+          const nextScale =
+            'fontSizeScale' in patch
+              ? patch.fontSizeScale === undefined
+                ? undefined
+                : Math.round(Math.min(1.8, Math.max(0.75, patch.fontSizeScale)) * 100) / 100
+              : b.fontSizeScale;
+          const nextSpace =
+            'spaceAfterPx' in patch
+              ? patch.spaceAfterPx === undefined
+                ? undefined
+                : Math.round(Math.min(64, Math.max(0, patch.spaceAfterPx)))
+              : b.spaceAfterPx;
+          return {
+            ...b,
+            fontSizeScale: nextScale === 1 ? undefined : nextScale,
+            spaceAfterPx: nextSpace,
+          };
+        }),
+      }));
+    },
+    [mutateDoc]
+  );
+
+  const handleEditCode = useCallback(
+    (blockId: string, code: string) => {
+      mutateDoc((current) => ({
+        ...current,
+        blocks: current.blocks.map((b) =>
+          b.id === blockId && b.type === 'code' ? { ...b, code } : b
+        ),
+      }));
+    },
+    [mutateDoc]
+  );
+
+  const handleInsertBlock = useCallback(
+    (kind: InsertBlockKind, afterBlockId?: string) => {
+      const uid = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      let block: ContentBlock;
+      let label = 'Block added.';
+      switch (kind) {
+        case 'heading2':
+          block = { id: `h-${uid}`, type: 'heading', level: 2, text: 'Section Heading' };
+          label = 'Heading added.';
+          break;
+        case 'heading3':
+          block = { id: `h-${uid}`, type: 'heading', level: 3, text: 'Subheading' };
+          label = 'Subheading added.';
+          break;
+        case 'blockquote':
+          block = { id: `q-${uid}`, type: 'blockquote', text: 'Quoted passage…' };
+          label = 'Quote added.';
+          break;
+        case 'list':
+          block = { id: `l-${uid}`, type: 'list', ordered: false, items: ['List item'] };
+          label = 'List added.';
+          break;
+        case 'code':
+          block = { id: `c-${uid}`, type: 'code', language: '', code: '// code' };
+          label = 'Code block added.';
+          break;
+        case 'divider':
+          block = { id: `d-${uid}`, type: 'divider' };
+          label = 'Line separator added.';
+          break;
+        case 'pageBreak':
+          block = { id: `pb-${uid}`, type: 'pageBreak' };
+          label = 'Page break added.';
+          break;
+        case 'paragraph':
+        default:
+          block = { id: `p-${uid}`, type: 'paragraph', text: 'New paragraph…' };
+          label = 'Paragraph added.';
+          break;
+      }
+      mutateDoc((current) => {
+        if (!afterBlockId) {
+          return { ...current, blocks: [...current.blocks, block] };
+        }
+        const idx = current.blocks.findIndex((b) => b.id === afterBlockId);
+        if (idx === -1) return { ...current, blocks: [...current.blocks, block] };
+        const nextBlocks = [...current.blocks];
+        nextBlocks.splice(idx + 1, 0, block);
+        return { ...current, blocks: nextBlocks };
+      });
+      if (kind !== 'divider' && kind !== 'pageBreak') {
+        setToolMode('edit');
+      }
+      showToast(label, true);
+    },
+    [mutateDoc, showToast]
+  );
+
+  const handleInsertImage = useCallback(
+    (file: File, afterBlockId?: string) => {
+      if (!file.type.startsWith('image/')) {
+        showToast('Please choose an image file (PNG, JPG, WebP, or SVG).');
+        return;
+      }
+      if (file.size > 8 * 1024 * 1024) {
+        showToast('That image is larger than 8 MB. Try a smaller file.');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (!docRef.current) return;
+        const src = typeof reader.result === 'string' ? reader.result : '';
+        if (!src) return;
+        const alt = file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+        const imgBlock: ContentBlock = {
+          id: `img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          type: 'image',
+          src,
+          alt,
+          caption: '',
+        };
+        mutateDoc((current) => {
+          if (!afterBlockId) {
+            return { ...current, blocks: [...current.blocks, imgBlock] };
+          }
+          const idx = current.blocks.findIndex((b) => b.id === afterBlockId);
+          if (idx === -1) return { ...current, blocks: [...current.blocks, imgBlock] };
+          const nextBlocks = [...current.blocks];
+          nextBlocks.splice(idx + 1, 0, imgBlock);
+          return { ...current, blocks: nextBlocks };
+        });
+        showToast(`Inserted ${file.name}.`, true);
+      };
+      reader.onerror = () => {
+        showToast('Could not read that image file.');
+      };
+      reader.readAsDataURL(file);
+    },
+    [mutateDoc, showToast]
+  );
+
+  const handleSaveProject = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    const current = docRef.current;
+    if (!current) return;
+    flushPersistDoc(current);
+    const filename = exportProjectFile(current, settings);
+    showToast(`Saved ${filename}.`);
+  }, [flushPersistDoc, settings, showToast]);
+
   const removedCount = useMemo(
     () => (doc ? doc.blocks.filter((b) => b.hidden).length : 0),
     [doc]
@@ -1752,12 +2151,18 @@ export default function App() {
       <TopBar
         hasDocument={Boolean(doc)}
         onNewDocument={() => {
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
+          const latest = docRef.current;
+          flushPersistDoc(latest ?? undefined);
+          docRef.current = null;
           setDoc(null);
+          setPast([]);
+          setFuture([]);
           setError(null);
           setMobileControlsOpen(false);
         }}
-        onLoadSample={handleLoadSample}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
         onPrint={handlePrint}
         onToggleMobileControls={
           doc ? () => setMobileControlsOpen((prev) => !prev) : undefined
@@ -1774,7 +2179,6 @@ export default function App() {
             onFetchUrl={handleFetchUrl}
             onParsePaste={handleParsePaste}
             onUploadFile={handleUploadFile}
-            onLoadSample={handleLoadSample}
             onOpenRecent={(entry) => openDocument(entry.record, `Opened “${entry.title}”.`)}
             onDeleteRecent={(id) => setRecentDocs(deleteRecentDoc(id))}
             onClearRecent={() => {
@@ -1789,7 +2193,6 @@ export default function App() {
         <main className="flex flex-1 min-h-[calc(100vh-3.5rem)]">
           <ControlSidebar
             toolMode={toolMode}
-            onChangeToolMode={setToolMode}
             canUndo={past.length > 0}
             canRedo={future.length > 0}
             removedCount={removedCount}
@@ -1808,6 +2211,7 @@ export default function App() {
             onDeleteHighlight={handleDeleteHighlight}
             onJumpToHighlight={handleJumpToHighlight}
             onAddDivider={handleAppendDivider}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
             mobileOpen={mobileControlsOpen}
             onCloseMobile={() => setMobileControlsOpen(false)}
           />
@@ -1816,6 +2220,7 @@ export default function App() {
             doc={doc}
             settings={settings}
             toolMode={toolMode}
+            onChangeToolMode={setToolMode}
             activeHighlightColor={activeHighlightColor}
             onRemoveBlock={handleRemoveBlock}
             onRemoveStructuralDivider={handleRemoveStructuralDivider}
@@ -1824,6 +2229,7 @@ export default function App() {
             onEditBlockAttribution={handleEditBlockAttribution}
             onEditBlockCaption={handleEditBlockCaption}
             onEditTableCell={handleEditTableCell}
+            onEditCode={handleEditCode}
             onAddHighlight={handleAddHighlight}
             onSelectColor={setActiveHighlightColor}
             onDeleteHighlight={handleDeleteHighlight}
@@ -1831,8 +2237,10 @@ export default function App() {
             onToggleBlockBold={handleToggleBlockBold}
             onToggleBlockItalic={handleToggleBlockItalic}
             onToggleInlineStyle={handleToggleInlineStyle}
+            onSetInlineLink={handleSetInlineLink}
             onClearInlineStyle={handleClearInlineStyle}
             onSetBlockAlign={handleSetBlockAlign}
+            onSetBlockSpacing={handleSetBlockSpacing}
             onSetImageCaptionAlign={handleSetImageCaptionAlign}
             onToggleBlockQuote={handleToggleBlockQuote}
             onSetBlockHeading={handleSetBlockHeading}
@@ -1844,6 +2252,9 @@ export default function App() {
             onUnstackColumns={handleUnstackColumns}
             onSetListBullet={handleSetListBullet}
             onInsertDivider={handleInsertDivider}
+            onInsertBlock={handleInsertBlock}
+            onInsertImage={handleInsertImage}
+            onSaveProject={handleSaveProject}
           />
         </main>
       )}

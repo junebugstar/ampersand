@@ -56,6 +56,16 @@ export function loadStyleSettings(): StyleSettings {
         typeof parsed.fontSizePx === 'number'
           ? Math.min(24, Math.max(12, parsed.fontSizePx))
           : DEFAULT_STYLE_SETTINGS.fontSizePx,
+      pageMarginIn:
+        typeof parsed.pageMarginIn === 'number' && Number.isFinite(parsed.pageMarginIn)
+          ? Math.round(Math.min(1.5, Math.max(0.25, parsed.pageMarginIn)) * 100) / 100
+          : DEFAULT_STYLE_SETTINGS.pageMarginIn,
+      pageNumberPlacement:
+        parsed.pageNumberPlacement === 'header' ||
+        parsed.pageNumberPlacement === 'footer' ||
+        parsed.pageNumberPlacement === 'none'
+          ? parsed.pageNumberPlacement
+          : DEFAULT_STYLE_SETTINGS.pageNumberPlacement,
       imageScale:
         typeof parsed.imageScale === 'number'
           ? Math.min(100, Math.max(0, parsed.imageScale))

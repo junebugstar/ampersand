@@ -20,6 +20,18 @@ export type HeaderAlignment = TextAlignment;
 
 export type ListBulletStyle = 'disc' | 'unicode';
 
+export type PageNumberPlacement = 'none' | 'header' | 'footer';
+
+export type InsertBlockKind =
+  | 'paragraph'
+  | 'heading2'
+  | 'heading3'
+  | 'blockquote'
+  | 'list'
+  | 'code'
+  | 'divider'
+  | 'pageBreak';
+
 export const HIGHLIGHT_SWATCHES: Record<
   HighlightColor,
   { label: string; hex: string; className: string }
@@ -51,6 +63,7 @@ export interface TextStyleMark {
   bold?: boolean;
   italic?: boolean;
   mono?: boolean;
+  link?: string;
 }
 
 export interface DocumentMetadata {
@@ -82,6 +95,8 @@ export interface HeadingBlock {
   italic?: boolean;
   align?: TextAlignment;
   columnGroup?: string;
+  fontSizeScale?: number;
+  spaceAfterPx?: number;
   hidden?: boolean;
 }
 
@@ -94,6 +109,8 @@ export interface ParagraphBlock {
   italic?: boolean;
   align?: TextAlignment;
   columnGroup?: string;
+  fontSizeScale?: number;
+  spaceAfterPx?: number;
   hidden?: boolean;
 }
 
@@ -107,6 +124,8 @@ export interface BlockquoteBlock {
   italic?: boolean;
   align?: TextAlignment;
   columnGroup?: string;
+  fontSizeScale?: number;
+  spaceAfterPx?: number;
   hidden?: boolean;
 }
 
@@ -124,6 +143,8 @@ export interface ListBlock {
   bulletStyle?: ListBulletStyle;
   bulletCode?: string;
   columnGroup?: string;
+  fontSizeScale?: number;
+  spaceAfterPx?: number;
   hidden?: boolean;
 }
 
@@ -135,6 +156,8 @@ export interface ImageBlock {
   caption: string;
   align?: TextAlignment;
   captionAlign?: TextAlignment;
+  fontSizeScale?: number;
+  spaceAfterPx?: number;
   hidden?: boolean;
 }
 
@@ -146,6 +169,8 @@ export interface TableBlock {
   font?: FontChoice;
   bold?: boolean;
   italic?: boolean;
+  fontSizeScale?: number;
+  spaceAfterPx?: number;
   hidden?: boolean;
 }
 
@@ -154,12 +179,20 @@ export interface CodeBlock {
   type: 'code';
   language: string;
   code: string;
+  fontSizeScale?: number;
+  spaceAfterPx?: number;
   hidden?: boolean;
 }
 
 export interface DividerBlock {
   id: string;
   type: 'divider';
+  hidden?: boolean;
+}
+
+export interface PageBreakBlock {
+  id: string;
+  type: 'pageBreak';
   hidden?: boolean;
 }
 
@@ -171,7 +204,8 @@ export type ContentBlock =
   | ImageBlock
   | TableBlock
   | CodeBlock
-  | DividerBlock;
+  | DividerBlock
+  | PageBreakBlock;
 
 export interface DocumentRecord {
   id: string;
@@ -191,6 +225,8 @@ export interface StyleSettings {
   fontSizePx: number;
   lineHeight: LineSpacingChoice;
   pageWidth: PageWidthChoice;
+  pageMarginIn: number;
+  pageNumberPlacement: PageNumberPlacement;
   imageScale: number;
   hideImages: boolean;
   notesPlacement: NotesPlacement;
@@ -209,6 +245,8 @@ export const DEFAULT_STYLE_SETTINGS: StyleSettings = {
   fontSizePx: 16,
   lineHeight: 'normal',
   pageWidth: 'standard',
+  pageMarginIn: 0.6,
+  pageNumberPlacement: 'none',
   imageScale: 100,
   hideImages: false,
   notesPlacement: 'margin',

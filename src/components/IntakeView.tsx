@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowRight, BookOpen, FileUp, Globe, Trash2, Upload } from 'lucide-react';
+import { ArrowRight, FileUp, Globe, Trash2, Upload } from 'lucide-react';
 import type { RecentDocEntry } from '../types.ts';
 
 type IntakeTab = 'url' | 'paste' | 'upload';
@@ -11,7 +11,6 @@ interface IntakeViewProps {
   onFetchUrl: (url: string) => void;
   onParsePaste: (content: string, mode: 'auto' | 'html' | 'markdown' | 'text', title?: string) => void;
   onUploadFile: (file: File) => void;
-  onLoadSample: () => void;
   onOpenRecent: (entry: RecentDocEntry) => void;
   onDeleteRecent: (id: string) => void;
   onClearRecent: () => void;
@@ -25,7 +24,6 @@ export function IntakeView({
   onFetchUrl,
   onParsePaste,
   onUploadFile,
-  onLoadSample,
   onOpenRecent,
   onDeleteRecent,
   onClearRecent,
@@ -318,15 +316,15 @@ export function IntakeView({
                     <Upload className="h-7 w-7" style={{ color: '#52606E' }} />
                   )}
                   <p className="mt-3 text-sm font-medium" style={{ color: '#000000' }}>
-                    Drop a PDF, saved web page, or text file here
+                    Drop a PDF, .ampersand file, saved web page, or text file here
                   </p>
                   <p className="mt-1 text-xs" style={{ color: '#52606E' }}>
-                    Supports .pdf, .html, .htm, .md, and .txt files — read locally on your device
+                    Supports .ampersand, .pdf, .html, .htm, .md, and .txt files — read locally on your device
                   </p>
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".pdf,.html,.htm,.md,.markdown,.txt,application/pdf,text/html,text/plain,text/markdown"
+                    accept=".ampersand,.pdf,.html,.htm,.md,.markdown,.txt,application/json,application/pdf,text/html,text/plain,text/markdown"
                     className="hidden"
                     onChange={(e) => {
                       handleFilePick(e.target.files?.[0]);
@@ -338,25 +336,6 @@ export function IntakeView({
             )}
           </div>
         )}
-
-        {/* Quiet sample trigger */}
-        <div
-          className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t pt-5"
-          style={{ borderColor: 'rgba(82, 96, 110, 0.25)' }}
-        >
-          <span className="text-sm" style={{ color: '#52606E' }}>
-            Want to try the editing, highlighting, and print controls first?
-          </span>
-          <button
-            type="button"
-            onClick={onLoadSample}
-            className="inline-flex items-center gap-2 whitespace-nowrap text-sm font-medium underline underline-offset-4 transition-opacity hover:opacity-75 cursor-pointer"
-            style={{ color: '#000000' }}
-          >
-            <BookOpen className="h-4 w-4" />
-            Load Sample Article
-          </button>
-        </div>
 
         {/* Recent local documents stored strictly in browser localStorage */}
         {recentDocs.length > 0 && (

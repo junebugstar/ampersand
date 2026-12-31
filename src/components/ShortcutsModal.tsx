@@ -68,7 +68,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           </button>
         </div>
 
-        <dl className="mt-4 divide-y" style={{ borderColor: 'var(--border)' }}>
+        <dl className="mt-4">
           {SHORTCUT_ITEMS.map((item) => (
             <div
               key={item.keys}

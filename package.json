@@ -24,7 +24,7 @@
     "release:ship": "npm run electron:make && npm run release:copy && npm run release:gh"
   },
   "dependencies": {
-    "@fontsource/dm-mono": "^6.0.0",
+    "@fontsource/geist-mono": "^6.0.2",
     "@fontsource/hanken-grotesk": "^6.0.1",
     "@fontsource/libertinus-serif": "^6.0.1",
     "dotenv": "^17.2.3",

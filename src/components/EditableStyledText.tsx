@@ -15,6 +15,8 @@ export interface EditableStyledHandle {
   blockId: string;
   itemIndex?: number;
   applyInlineStyle: (prop: InlineStyleProp) => void;
+  applyLink: (url: string | null) => void;
+  clearStyles: () => void;
   splitAtCaret: () => void;
   splitColumnsAtCaret: () => void;
 }
@@ -41,6 +43,21 @@ interface EditableStyledTextProps {
     itemIndex?: number,
     liveText?: string
   ) => void;
+  onSetInlineLink?: (
+    blockId: string,
+    start: number,
+    end: number,
+    url: string | null,
+    itemIndex?: number,
+    liveText?: string
+  ) => void;
+  onClearInlineStyle?: (
+    blockId: string,
+    start: number,
+    end: number,
+    itemIndex?: number,
+    liveText?: string
+  ) => void;
   onSplit?: (blockId: string, splitOffset?: number, liveText?: string) => void;
   onSplitColumns?: (blockId: string, splitOffset?: number, liveText?: string) => void;
   onFocusHandle: (handle: EditableStyledHandle) => void;
@@ -57,7 +74,7 @@ function buildMarksSignature(marks: TextStyleMark[]): string {
       (m) =>
         `${m.start}:${m.end}:${m.bold ? 1 : m.bold === false ? 0 : '-'}:${
           m.italic ? 1 : m.italic === false ? 0 : '-'
-        }:${m.mono ? 1 : m.mono === false ? 0 : '-'}`
+        }:${m.mono ? 1 : m.mono === false ? 0 : '-'}:${m.link ?? ''}`
     )
     .join('|');
 }
@@ -76,14 +93,24 @@ function syncStyledDom(
   const frag = document.createDocumentFragment();
   for (const run of runs) {
     const monoDiffers = run.mono !== baseMono;
-    const styleDiffers = run.bold !== baseBold || run.italic !== baseItalic || monoDiffers;
+    const hasLink = Boolean(run.link);
+    const styleDiffers =
+      run.bold !== baseBold || run.italic !== baseItalic || monoDiffers || hasLink;
     if (styleDiffers) {
       const span = document.createElement('span');
-      span.style.fontWeight = run.bold ? String(boldWeight) : '400';
-      span.style.fontStyle = run.italic ? 'italic' : 'normal';
+      if (run.bold !== baseBold || run.italic !== baseItalic) {
+        span.style.fontWeight = run.bold ? String(boldWeight) : '400';
+        span.style.fontStyle = run.italic ? 'italic' : 'normal';
+      }
       if (monoDiffers) {
         span.style.fontFamily = run.mono ? 'var(--font-mono)' : nonMonoFontCss;
         span.style.fontSize = run.mono ? '0.92em' : '1em';
+      }
+      if (hasLink) {
+        span.style.textDecoration = 'underline';
+        span.style.textUnderlineOffset = '2px';
+        span.dataset.link = run.link;
+        span.title = run.link ?? '';
       }
       span.textContent = run.text;
       frag.appendChild(span);
@@ -115,6 +142,8 @@ export function EditableStyledText({
   nonMonoFontCss,
   onCommit,
   onToggleInlineStyle,
+  onSetInlineLink,
+  onClearInlineStyle,
   onSplit,
   onSplitColumns,
   onFocusHandle,
@@ -140,6 +169,8 @@ export function EditableStyledText({
     nonMonoFontCss,
     onCommit,
     onToggleInlineStyle,
+    onSetInlineLink,
+    onClearInlineStyle,
     onSplit,
     onSplitColumns,
     onFocusHandle,
@@ -158,6 +189,8 @@ export function EditableStyledText({
     nonMonoFontCss,
     onCommit,
     onToggleInlineStyle,
+    onSetInlineLink,
+    onClearInlineStyle,
     onSplit,
     onSplitColumns,
     onFocusHandle,
@@ -293,6 +326,58 @@ export function EditableStyledText({
         start,
         end,
         prop,
+        propsRef.current.itemIndex,
+        liveText
+      );
+    },
+    applyLink: (url: string | null) => {
+      const el = elRef.current;
+      if (!el || !propsRef.current.onSetInlineLink) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return;
+      const offsets = computeSelectionOffsets(el, range);
+      if (!offsets) return;
+      const liveText = getElementPlainText(el);
+      const end = Math.min(liveText.length, offsets.end);
+      const start = Math.max(0, Math.min(offsets.start, end));
+      if (end <= start) return;
+      liveTextRef.current = liveText;
+      pendingRestoreRef.current = { start, end };
+      propsRef.current.onSetInlineLink(
+        propsRef.current.blockId,
+        start,
+        end,
+        url,
+        propsRef.current.itemIndex,
+        liveText
+      );
+    },
+    clearStyles: () => {
+      const el = elRef.current;
+      if (!el || !propsRef.current.onClearInlineStyle) return;
+      const sel = window.getSelection();
+      const liveText = getElementPlainText(el);
+      let start = 0;
+      let end = liveText.length;
+      if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        if (el.contains(range.startContainer) && el.contains(range.endContainer)) {
+          const offsets = computeSelectionOffsets(el, range);
+          if (offsets) {
+            end = Math.min(liveText.length, offsets.end);
+            start = Math.max(0, Math.min(offsets.start, end));
+          }
+        }
+      }
+      if (end <= start) return;
+      liveTextRef.current = liveText;
+      pendingRestoreRef.current = { start, end };
+      propsRef.current.onClearInlineStyle(
+        propsRef.current.blockId,
+        start,
+        end,
         propsRef.current.itemIndex,
         liveText
       );

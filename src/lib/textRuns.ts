@@ -10,6 +10,31 @@ export interface StyledRun {
   bold: boolean;
   italic: boolean;
   mono: boolean;
+  link?: string;
+}
+
+export function sanitizeLinkUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('#') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+    return trimmed;
+  }
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+  const candidate = hasScheme
+    ? trimmed
+    : /^[^\s/]+\.[^\s/]+/.test(trimmed)
+      ? `https://${trimmed}`
+      : '';
+  if (!candidate) return null;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -66,11 +91,13 @@ export function buildStyledRuns(
     let bold = baseBold;
     let italic = baseItalic;
     let mono = baseMono;
+    let link: string | undefined;
     for (const m of validMarks) {
       if (m.start <= a && m.end >= b) {
         if (m.bold !== undefined) bold = m.bold;
         if (m.italic !== undefined) italic = m.italic;
         if (m.mono !== undefined) mono = m.mono;
+        if (m.link !== undefined) link = sanitizeLinkUrl(m.link) ?? undefined;
       }
     }
 
@@ -83,6 +110,7 @@ export function buildStyledRuns(
       bold,
       italic,
       mono,
+      link,
     });
   }
 
@@ -97,7 +125,8 @@ export function buildStyledRuns(
       prev.hlId === run.hlId &&
       prev.bold === run.bold &&
       prev.italic === run.italic &&
-      prev.mono === run.mono
+      prev.mono === run.mono &&
+      prev.link === run.link
     ) {
       prev.text += run.text;
       prev.noteHlId = run.noteHlId;
@@ -218,11 +247,13 @@ export function applyInlineStyleToRange(
     let bold: boolean | undefined;
     let italic: boolean | undefined;
     let mono: boolean | undefined;
+    let link: string | undefined;
     for (const m of sameTarget) {
       if (m.start <= a && m.end >= b) {
         if (m.bold !== undefined) bold = m.bold;
         if (m.italic !== undefined) italic = m.italic;
         if (m.mono !== undefined) mono = m.mono;
+        if (m.link !== undefined) link = m.link;
       }
     }
 
@@ -233,7 +264,8 @@ export function applyInlineStyleToRange(
     const boldRedundant = bold === undefined || bold === baseBold;
     const italicRedundant = italic === undefined || italic === baseItalic;
     const monoRedundant = mono === undefined || mono === baseMono;
-    if (boldRedundant && italicRedundant && monoRedundant) continue;
+    const safeLink = link ? sanitizeLinkUrl(link) ?? undefined : undefined;
+    if (boldRedundant && italicRedundant && monoRedundant && !safeLink) continue;
 
     nextSame.push({
       id: makeId(),
@@ -245,6 +277,7 @@ export function applyInlineStyleToRange(
       bold: boldRedundant ? undefined : bold,
       italic: italicRedundant ? undefined : italic,
       mono: monoRedundant ? undefined : mono,
+      link: safeLink,
     });
   }
 
@@ -258,7 +291,139 @@ export function applyInlineStyleToRange(
       prev.end === m.start &&
       prev.bold === m.bold &&
       prev.italic === m.italic &&
-      prev.mono === m.mono
+      prev.mono === m.mono &&
+      prev.link === m.link
+    ) {
+      prev.end = m.end;
+      prev.quote = text.slice(prev.start, prev.end);
+    } else {
+      coalesced.push(m);
+    }
+  }
+
+  return [...others, ...coalesced];
+}
+
+export function getRangeLink(
+  marks: TextStyleMark[],
+  start: number,
+  end: number
+): string | undefined {
+  if (end <= start) return undefined;
+  for (const m of marks) {
+    if (m.end > start && m.start < end && m.link) {
+      return sanitizeLinkUrl(m.link) ?? undefined;
+    }
+  }
+  return undefined;
+}
+
+export function applyLinkToRange(
+  existing: TextStyleMark[],
+  blockId: string,
+  itemIndex: number | undefined,
+  text: string,
+  start: number,
+  end: number,
+  rawUrl: string | null,
+  baseBold: boolean,
+  baseItalic: boolean,
+  baseMono = false
+): TextStyleMark[] {
+  const safeStart = Math.max(0, Math.min(text.length, start));
+  const safeEnd = Math.max(safeStart, Math.min(text.length, end));
+  if (safeEnd <= safeStart) return existing;
+
+  const safeLink = rawUrl ? sanitizeLinkUrl(rawUrl) ?? undefined : undefined;
+  const makeId = () =>
+    `ts-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const others = existing.filter(
+    (m) => m.blockId !== blockId || m.itemIndex !== itemIndex
+  );
+  const sameTarget = existing.filter(
+    (m) => m.blockId === blockId && m.itemIndex === itemIndex
+  );
+
+  const cuts = new Set<number>([safeStart, safeEnd]);
+  for (const m of sameTarget) {
+    if (m.end > safeStart && m.start < safeEnd) {
+      cuts.add(Math.max(safeStart, m.start));
+      cuts.add(Math.min(safeEnd, m.end));
+    }
+  }
+  const sortedCuts = Array.from(cuts).sort((a, b) => a - b);
+  const nextSame: TextStyleMark[] = [];
+
+  for (const m of sameTarget) {
+    if (m.end <= safeStart || m.start >= safeEnd) {
+      nextSame.push(m);
+      continue;
+    }
+    if (m.start < safeStart) {
+      nextSame.push({
+        ...m,
+        id: makeId(),
+        end: safeStart,
+        quote: text.slice(m.start, safeStart),
+      });
+    }
+    if (m.end > safeEnd) {
+      nextSame.push({
+        ...m,
+        id: makeId(),
+        start: safeEnd,
+        quote: text.slice(safeEnd, m.end),
+      });
+    }
+  }
+
+  for (let i = 0; i < sortedCuts.length - 1; i++) {
+    const a = sortedCuts[i];
+    const b = sortedCuts[i + 1];
+    if (b <= a) continue;
+
+    let bold: boolean | undefined;
+    let italic: boolean | undefined;
+    let mono: boolean | undefined;
+    for (const m of sameTarget) {
+      if (m.start <= a && m.end >= b) {
+        if (m.bold !== undefined) bold = m.bold;
+        if (m.italic !== undefined) italic = m.italic;
+        if (m.mono !== undefined) mono = m.mono;
+      }
+    }
+
+    const boldRedundant = bold === undefined || bold === baseBold;
+    const italicRedundant = italic === undefined || italic === baseItalic;
+    const monoRedundant = mono === undefined || mono === baseMono;
+    if (boldRedundant && italicRedundant && monoRedundant && !safeLink) continue;
+
+    nextSame.push({
+      id: makeId(),
+      blockId,
+      itemIndex,
+      start: a,
+      end: b,
+      quote: text.slice(a, b),
+      bold: boldRedundant ? undefined : bold,
+      italic: italicRedundant ? undefined : italic,
+      mono: monoRedundant ? undefined : mono,
+      link: safeLink,
+    });
+  }
+
+  nextSame.sort((a, b) => a.start - b.start || a.end - b.end);
+  const coalesced: TextStyleMark[] = [];
+  for (const m of nextSame) {
+    const prev = coalesced[coalesced.length - 1];
+    if (
+      prev &&
+      prev.end === m.start &&
+      prev.bold === m.bold &&
+      prev.italic === m.italic &&
+      prev.mono === m.mono &&
+      prev.link === m.link
     ) {
       prev.end = m.end;
       prev.quote = text.slice(prev.start, prev.end);

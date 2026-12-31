@@ -6,6 +6,7 @@
       "name": "react-example",
       "dependencies": {
         "@fontsource/dm-mono": "^6.0.0",
+        "@fontsource/geist-mono": "^6.0.2",
         "@fontsource/hanken-grotesk": "^6.0.1",
         "@fontsource/libertinus-serif": "^6.0.1",
         "dotenv": "^17.2.3",
@@ -158,6 +159,8 @@
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.28.2", "", { "os": "win32", "cpu": "x64" }, "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=="],
 
     "@fontsource/dm-mono": ["@fontsource/dm-mono@6.0.0", "", {}, "sha512-knmW0cowFabJA93RJrzMz5rxobl29d4GfeU96w6DgW8zLBSgFMhj+qe/+BXs7lhRq2GrVwQXBwp7LncI6LGOkg=="],
+
+    "@fontsource/geist-mono": ["@fontsource/geist-mono@6.0.2", "", {}, "sha512-SRbgnsTvplfbORqJQguWlQmSpMRq5Gobc/sGwUWimwuedLikJ78iJVXFI7D/2AO28TAm422kToaX4bGhTeHgFg=="],
 
     "@fontsource/hanken-grotesk": ["@fontsource/hanken-grotesk@6.0.1", "", {}, "sha512-Auk4OCMorPsObtomWwmUcwLaHdCbl/QdW57n02vY4PjjpEeoRyGdjuIWWNDIn+A62k/h8FgJCWzM/Xpscr0Zew=="],
 

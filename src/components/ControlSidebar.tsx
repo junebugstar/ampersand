@@ -1,12 +1,9 @@
 import {
-  Highlighter,
+  Keyboard,
   Minus,
-  MousePointerClick,
-  Pencil,
   Redo2,
   RotateCcw,
   Trash2,
-  Type,
   Undo2,
   X,
 } from 'lucide-react';
@@ -20,7 +17,7 @@ import type {
   LineSpacingChoice,
   ListBulletStyle,
   NotesPlacement,
-  PageWidthChoice,
+  PageNumberPlacement,
   StyleSettings,
   TextAlignment,
   TextHighlight,
@@ -29,7 +26,6 @@ import type {
 
 interface ControlSidebarProps {
   toolMode: ToolMode;
-  onChangeToolMode: (mode: ToolMode) => void;
   canUndo: boolean;
   canRedo: boolean;
   removedCount: number;
@@ -48,6 +44,7 @@ interface ControlSidebarProps {
   onDeleteHighlight: (id: string) => void;
   onJumpToHighlight: (highlight: TextHighlight) => void;
   onAddDivider: () => void;
+  onOpenShortcuts: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -137,7 +134,6 @@ function ToggleRow({
 
 export function ControlSidebar({
   toolMode,
-  onChangeToolMode,
   canUndo,
   canRedo,
   removedCount,
@@ -156,13 +152,14 @@ export function ControlSidebar({
   onDeleteHighlight,
   onJumpToHighlight,
   onAddDivider,
+  onOpenShortcuts,
   mobileOpen,
   onCloseMobile,
 }: ControlSidebarProps) {
   const readMinutes = Math.max(1, Math.round(wordCount / 220));
 
   const sidebarContent = (
-    <div className="flex h-full flex-col overflow-y-auto px-5 py-5 text-sm">
+    <div className="flex h-full flex-col overflow-y-auto px-4 py-5 text-sm">
       {/* Mobile drawer close header */}
       <div
         className="mb-4 flex items-center justify-between border-b pb-3 lg:hidden"
@@ -198,49 +195,26 @@ export function ControlSidebar({
         )}
       </div>
 
-      {/* 1. Editing Mode */}
+      {/* 1. Active tool tip & History */}
       <section className="py-5 border-b" style={{ borderColor: 'var(--border)' }}>
-        <SectionHeading title="Editing Tool" />
-        <div
-          className="grid grid-cols-2 gap-1 rounded-md p-1"
-          style={{ backgroundColor: '#1B2323' }}
-          role="radiogroup"
-          aria-label="Editing tool mode"
-        >
-          {(
-            [
-              { mode: 'delete', label: 'Delete', Icon: MousePointerClick },
-              { mode: 'edit', label: 'Edit Text', Icon: Pencil },
-              { mode: 'highlight', label: 'Highlight', Icon: Highlighter },
-              { mode: 'format', label: 'Format', Icon: Type },
-            ] as Array<{ mode: ToolMode; label: string; Icon: typeof Pencil }>
-          ).map(({ mode, label, Icon }) => {
-            const active = toolMode === mode;
-            return (
-              <button
-                key={mode}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                onClick={() => onChangeToolMode(mode)}
-                className={`flex items-center justify-center gap-1.5 rounded px-2 py-2 text-xs font-medium transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#77817F] text-[#000000]'
-                    : 'text-[#a6aea8] hover:text-[#d6dad6]'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span className="whitespace-nowrap">{label}</span>
-              </button>
-            );
-          })}
-        </div>
+        <SectionHeading
+          title="Actions"
+          right={
+            toolMode === 'delete'
+              ? 'Delete'
+              : toolMode === 'edit'
+                ? 'Edit'
+                : toolMode === 'highlight'
+                  ? 'Highlight'
+                  : 'Format'
+          }
+        />
 
-        <p className="mt-2.5 text-xs leading-relaxed" style={{ color: 'var(--muted-foreground)' }}>
+        <p className="text-xs leading-relaxed" style={{ color: 'var(--muted-foreground)' }}>
           {toolMode === 'delete' && 'Click any paragraph, heading, image, or table on the page to remove it.'}
-          {toolMode === 'edit' && 'Click any text to edit inline. Select words to toggle Bold, Italic, or Mono live. Press Enter for line breaks, Ctrl/Cmd+Enter to split into a new box, or 2 Col to split side by side.'}
+          {toolMode === 'edit' && 'Click any text to edit inline. Select words to style live, press Enter for line breaks, or Ctrl/Cmd+Enter to split into a new box.'}
           {toolMode === 'highlight' && 'Select text inside a paragraph, quote, or list item to highlight and add a note.'}
-          {toolMode === 'format' && 'Hover a block for serif/sans/mono, bold/italic, headings, quotes, 2-column split, or line separators. Drag across any word or phrase to toggle bold, italic, or mono on just that selection, drag the left grip to reorder, or check multiple blocks to list them together.'}
+          {toolMode === 'format' && 'Hover any block for font, bold/italic, headings, quotes, 2-column split, sizing, and spacing. Drag the left grip to reorder.'}
         </p>
 
         <button
@@ -381,19 +355,43 @@ export function ControlSidebar({
         </div>
 
         <div>
-          <span className="mb-1.5 block text-xs" style={{ color: 'var(--muted-foreground)' }}>
-            Column width
-          </span>
-          <SegmentedRow<PageWidthChoice>
-            ariaLabel="Column width"
-            value={settings.pageWidth}
-            onChange={(pageWidth) => onUpdateSettings({ pageWidth })}
-            options={[
-              { value: 'narrow', label: 'Narrow' },
-              { value: 'standard', label: 'Standard' },
-              { value: 'wide', label: 'Wide' },
-            ]}
+          <div className="mb-1.5 flex items-center justify-between text-xs">
+            <label htmlFor="page-margin-slider" style={{ color: 'var(--muted-foreground)' }}>
+              Page margins
+            </label>
+            <span className="font-mono-tabular" style={{ color: 'var(--foreground)' }}>
+              {settings.pageMarginIn.toFixed(2)} in
+            </span>
+          </div>
+          <input
+            id="page-margin-slider"
+            type="range"
+            min={0.25}
+            max={1.5}
+            step={0.05}
+            value={settings.pageMarginIn}
+            onChange={(e) =>
+              onUpdateSettings({
+                pageMarginIn: Math.round(Number(e.target.value) * 100) / 100,
+              })
+            }
+            className="studio-slider"
           />
+          <div className="mt-1.5 flex items-center justify-between text-[11px]">
+            <span className="font-mono-tabular" style={{ color: 'var(--muted-foreground)' }}>
+              US Letter · 8.5 × 11 in
+            </span>
+            {Math.abs(settings.pageMarginIn - 0.6) > 0.001 && (
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ pageMarginIn: 0.6 })}
+                className="cursor-pointer transition-colors hover:text-[#d6dad6]"
+                style={{ color: 'var(--muted-foreground)' }}
+              >
+                Reset
+              </button>
+            )}
+          </div>
         </div>
 
         <div>
@@ -733,6 +731,28 @@ export function ControlSidebar({
             </div>
           </div>
 
+          <div>
+            <label
+              htmlFor="meta-page-numbers"
+              className="mb-1.5 block text-xs"
+              style={{ color: 'var(--muted-foreground)' }}
+            >
+              Page numbers
+            </label>
+            <div id="meta-page-numbers">
+              <SegmentedRow<PageNumberPlacement>
+                ariaLabel="Page numbers placement"
+                value={settings.pageNumberPlacement}
+                onChange={(pageNumberPlacement) => onUpdateSettings({ pageNumberPlacement })}
+                options={[
+                  { value: 'none', label: 'Off' },
+                  { value: 'header', label: 'Header' },
+                  { value: 'footer', label: 'Footer' },
+                ]}
+              />
+            </div>
+          </div>
+
           {metadata.showCustomHeader && (
             <div>
               <label
@@ -857,6 +877,19 @@ export function ControlSidebar({
           )}
         </div>
       </section>
+
+      {/* Shortcuts guide button */}
+      <div className="mt-auto border-t pt-4" style={{ borderColor: 'var(--border)' }}>
+        <button
+          type="button"
+          onClick={onOpenShortcuts}
+          className="inline-flex h-8 w-full items-center justify-center gap-2 rounded-md border text-xs font-medium transition-colors cursor-pointer hover:bg-[#393F3F]"
+          style={{ borderColor: 'var(--border)', color: 'var(--foreground)' }}
+        >
+          <Keyboard className="h-3.5 w-3.5" />
+          <span>Keyboard shortcuts</span>
+        </button>
+      </div>
     </div>
   );
 

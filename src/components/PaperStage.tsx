@@ -11,6 +11,7 @@ import {
   List,
   ListOrdered,
   Minus,
+  Plus,
   Quote,
   Scissors,
   Trash2,
@@ -24,17 +25,19 @@ import {
   insertPlainTextAtCaret,
   restoreSelectionOffsets,
 } from '../lib/selectionOffsets.ts';
-import { buildStyledRuns, isRangeFullyStyled } from '../lib/textRuns.ts';
+import { buildStyledRuns, getRangeLink, isRangeFullyStyled } from '../lib/textRuns.ts';
 import type { InlineStyleProp } from '../lib/textRuns.ts';
 import { normalizeUnicodeHex, resolveUnicodeBullet } from '../lib/unicode.ts';
 import { HIGHLIGHT_SWATCHES } from '../types.ts';
 import { EditableStyledText } from './EditableStyledText.tsx';
 import type { EditableStyledHandle } from './EditableStyledText.tsx';
+import { PinnedToolbar } from './PinnedToolbar.tsx';
 import type {
   ContentBlock,
   DocumentRecord,
   FontChoice,
   HighlightColor,
+  InsertBlockKind,
   ListBulletStyle,
   StyleSettings,
   TextAlignment,
@@ -47,6 +50,7 @@ interface PaperStageProps {
   doc: DocumentRecord;
   settings: StyleSettings;
   toolMode: ToolMode;
+  onChangeToolMode: (mode: ToolMode) => void;
   activeHighlightColor: HighlightColor;
   onRemoveBlock: (blockId: string) => void;
   onRemoveStructuralDivider: (which: 'header' | 'title' | 'footer') => void;
@@ -55,6 +59,7 @@ interface PaperStageProps {
   onEditBlockAttribution: (blockId: string, attribution: string) => void;
   onEditBlockCaption: (blockId: string, caption: string) => void;
   onEditTableCell: (blockId: string, rowIdx: number, colIdx: number, value: string, isHeader: boolean) => void;
+  onEditCode: (blockId: string, code: string) => void;
   onAddHighlight: (
     blockId: string,
     start: number,
@@ -77,13 +82,26 @@ interface PaperStageProps {
     itemIndex?: number,
     liveText?: string
   ) => void;
+  onSetInlineLink: (
+    blockId: string,
+    start: number,
+    end: number,
+    url: string | null,
+    itemIndex?: number,
+    liveText?: string
+  ) => void;
   onClearInlineStyle: (
     blockId: string,
     start: number,
     end: number,
-    itemIndex?: number
+    itemIndex?: number,
+    liveText?: string
   ) => void;
   onSetBlockAlign: (blockId: string, align: TextAlignment | undefined) => void;
+  onSetBlockSpacing: (
+    blockId: string,
+    patch: { fontSizeScale?: number; spaceAfterPx?: number }
+  ) => void;
   onSetImageCaptionAlign: (blockId: string, align: TextAlignment | undefined) => void;
   onToggleBlockQuote: (blockId: string) => void;
   onSetBlockHeading: (blockId: string, level: 2 | 3 | null) => void;
@@ -99,6 +117,9 @@ interface PaperStageProps {
     bulletCode?: string
   ) => void;
   onInsertDivider: (targetBlockId: string, position: 'before' | 'after') => void;
+  onInsertBlock: (kind: InsertBlockKind, afterBlockId?: string) => void;
+  onInsertImage: (file: File, afterBlockId?: string) => void;
+  onSaveProject: () => void;
 }
 
 interface PendingSelection {
@@ -184,6 +205,7 @@ function renderStyledSegments(
     runs.length === 1 &&
     !runs[0].color &&
     !runs[0].noteHlId &&
+    !runs[0].link &&
     runs[0].bold === baseBold &&
     runs[0].italic === baseItalic &&
     runs[0].mono === baseMono
@@ -208,6 +230,20 @@ function renderStyledSegments(
         }
       : undefined;
 
+    const textContent: ReactNode = run.link ? (
+      <a
+        href={run.link}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline underline-offset-2"
+        style={{ color: '#000000' }}
+      >
+        {run.text}
+      </a>
+    ) : (
+      run.text
+    );
+
     if (run.color) {
       const swatch = HIGHLIGHT_SWATCHES[run.color];
       return (
@@ -217,7 +253,7 @@ function renderStyledSegments(
           className={`${swatch.className} rounded-[2px] px-[1px]`}
           style={inlineStyle}
         >
-          {run.text}
+          {textContent}
           {num !== undefined && (
             <sup
               className="font-mono-tabular ml-0.5 text-[0.7em] font-medium"
@@ -233,9 +269,13 @@ function renderStyledSegments(
     if (styleDiffers) {
       return (
         <span key={`run-${idx}`} style={inlineStyle}>
-          {run.text}
+          {textContent}
         </span>
       );
+    }
+
+    if (run.link) {
+      return <span key={`link-${idx}`}>{textContent}</span>;
     }
 
     return run.text;
@@ -246,6 +286,7 @@ export function PaperStage({
   doc,
   settings,
   toolMode,
+  onChangeToolMode,
   activeHighlightColor,
   onRemoveBlock,
   onRemoveStructuralDivider,
@@ -254,6 +295,7 @@ export function PaperStage({
   onEditBlockAttribution,
   onEditBlockCaption,
   onEditTableCell,
+  onEditCode,
   onAddHighlight,
   onSelectColor,
   onDeleteHighlight,
@@ -261,8 +303,10 @@ export function PaperStage({
   onToggleBlockBold,
   onToggleBlockItalic,
   onToggleInlineStyle,
+  onSetInlineLink,
   onClearInlineStyle,
   onSetBlockAlign,
+  onSetBlockSpacing,
   onSetImageCaptionAlign,
   onToggleBlockQuote,
   onSetBlockHeading,
@@ -274,9 +318,39 @@ export function PaperStage({
   onUnstackColumns,
   onSetListBullet,
   onInsertDivider,
+  onInsertBlock,
+  onInsertImage,
+  onSaveProject,
 }: PaperStageProps) {
   const sheetRef = useRef<HTMLElement | null>(null);
+  const stageScrollRef = useRef<HTMLDivElement | null>(null);
   const activeEditHandleRef = useRef<EditableStyledHandle | null>(null);
+  const linkTargetRef = useRef<{
+    blockId: string;
+    itemIndex?: number;
+    start: number;
+    end: number;
+    mode: ToolMode;
+  } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [fitMode, setFitMode] = useState(false);
+
+  // Auto-fit US Letter sheet (8.5in = 816px) cleanly when Fit mode is active
+  useEffect(() => {
+    if (!fitMode) return;
+    const scroller = stageScrollRef.current;
+    if (!scroller) return;
+    const updateFit = () => {
+      const avail = scroller.clientWidth - 48;
+      if (avail <= 0) return;
+      const next = Math.min(1.15, Math.max(0.5, avail / 816));
+      setZoom(Math.round(next * 100) / 100);
+    };
+    updateFit();
+    const ro = new ResizeObserver(updateFit);
+    ro.observe(scroller);
+    return () => ro.disconnect();
+  }, [fitMode]);
   const pendingFormatSelectionRef = useRef<{
     blockId: string;
     itemIndex?: number;
@@ -651,12 +725,6 @@ export function PaperStage({
     onRemoveBlock(blockId);
   };
 
-  const widthMap: Record<StyleSettings['pageWidth'], string> = {
-    narrow: '560px',
-    standard: '700px',
-    wide: '860px',
-  };
-
   const lineHeightMap: Record<StyleSettings['lineHeight'], string> = {
     compact: '1.45',
     normal: '1.65',
@@ -665,6 +733,7 @@ export function PaperStage({
 
   const showMarginNotes = settings.notesPlacement === 'margin' && notesWithText.length > 0;
   const showFootnotes = settings.notesPlacement === 'footnotes' && notesWithText.length > 0;
+  const safeMarginIn = Math.min(1.5, Math.max(0.25, settings.pageMarginIn));
 
   const styleVars = {
     '--doc-font-family':
@@ -675,7 +744,8 @@ export function PaperStage({
           : 'var(--font-sans)',
     '--doc-font-size': `${settings.fontSizePx}px`,
     '--doc-line-height': lineHeightMap[settings.lineHeight],
-    '--doc-max-width': showMarginNotes ? '1040px' : widthMap[settings.pageWidth],
+    '--doc-max-width': '8.5in',
+    '--doc-margin-in': `${safeMarginIn}in`,
     '--doc-image-scale': `${settings.imageScale}%`,
   } as React.CSSProperties;
 
@@ -1000,7 +1070,7 @@ export function PaperStage({
               <button
                 type="button"
                 onClick={() => onSetBlockFont(block.id, block.font === 'mono' ? undefined : 'mono')}
-                title="Use Monospace (DM Mono)"
+                title="Use Monospace (Geist Mono)"
                 className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
                   currentEffectiveFont === 'mono'
                     ? 'bg-[#77817F] text-[#000000] font-medium'
@@ -1304,11 +1374,11 @@ export function PaperStage({
               <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
             </>
           )}
-          {block.type === 'divider' ? (
+          {block.type === 'divider' || block.type === 'pageBreak' ? (
             <button
               type="button"
               onClick={() => onRemoveBlock(block.id)}
-              title="Remove line separator"
+              title={block.type === 'pageBreak' ? 'Remove page break' : 'Remove line separator'}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[#d6dad6] transition-colors hover:bg-[#393F3F] cursor-pointer"
             >
               <Trash2 className="h-3 w-3" />
@@ -1316,6 +1386,65 @@ export function PaperStage({
             </button>
           ) : (
             <>
+              <div className="inline-flex items-center gap-0.5 px-0.5" title="Block text size">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSetBlockSpacing(block.id, {
+                      fontSizeScale: (block.fontSizeScale ?? 1) - 0.1,
+                    })
+                  }
+                  title="Decrease block font size"
+                  className="rounded px-1 py-0.5 text-[#d6dad6] hover:bg-[#393F3F] cursor-pointer"
+                >
+                  A-
+                </button>
+                <span className="font-mono-tabular min-w-[30px] text-center text-[10px] text-[#a6aea8]">
+                  {Math.round((block.fontSizeScale ?? 1) * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSetBlockSpacing(block.id, {
+                      fontSizeScale: (block.fontSizeScale ?? 1) + 0.1,
+                    })
+                  }
+                  title="Increase block font size"
+                  className="rounded px-1 py-0.5 text-[#d6dad6] hover:bg-[#393F3F] cursor-pointer"
+                >
+                  A+
+                </button>
+              </div>
+              <div className="inline-flex items-center gap-0.5 px-0.5" title="Space below block">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSetBlockSpacing(block.id, {
+                      spaceAfterPx: (block.spaceAfterPx ?? 16) - 4,
+                    })
+                  }
+                  title="Less space below"
+                  className="rounded px-1 py-0.5 text-[#d6dad6] hover:bg-[#393F3F] cursor-pointer"
+                >
+                  −
+                </button>
+                <span className="font-mono-tabular min-w-[26px] text-center text-[10px] text-[#a6aea8]">
+                  {block.spaceAfterPx ?? 16}px
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSetBlockSpacing(block.id, {
+                      spaceAfterPx: (block.spaceAfterPx ?? 16) + 4,
+                    })
+                  }
+                  title="More space below"
+                  className="rounded px-1 py-0.5 text-[#d6dad6] hover:bg-[#393F3F] cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
               <button
                 type="button"
                 onClick={() => onInsertDivider(block.id, 'before')}
@@ -1500,6 +1629,9 @@ export function PaperStage({
         <div
           key={block.id}
           className={`group relative transition-opacity ${isDraggingThis ? 'opacity-40' : ''}`}
+          style={{
+            marginBottom: block.spaceAfterPx !== undefined ? `${block.spaceAfterPx}px` : undefined,
+          }}
           {...deleteWrapperProps}
         >
           {dropIndicator}
@@ -1525,9 +1657,12 @@ export function PaperStage({
                 fontFamily: fontFamilyCss(block.font ?? resolvedHeadingFont),
                 fontWeight: currentEffectiveBold ? 600 : 400,
                 fontStyle: currentEffectiveItalic ? 'italic' : 'normal',
+                fontSize: block.fontSizeScale ? `${block.fontSizeScale}em` : undefined,
               }}
               onCommit={(next) => onEditBlockText(block.id, next)}
               onToggleInlineStyle={onToggleInlineStyle}
+              onSetInlineLink={onSetInlineLink}
+              onClearInlineStyle={onClearInlineStyle}
               onSplit={onSplitBlock}
               onSplitColumns={onSplitIntoColumns}
               onFocusHandle={handleFocusEdit}
@@ -1546,6 +1681,7 @@ export function PaperStage({
                 fontFamily: fontFamilyCss(block.font ?? resolvedHeadingFont),
                 fontWeight: currentEffectiveBold ? 600 : 400,
                 fontStyle: currentEffectiveItalic ? 'italic' : 'normal',
+                fontSize: block.fontSizeScale ? `${block.fontSizeScale}em` : undefined,
               }}
             >
               {renderStyledSegments(
@@ -1572,6 +1708,9 @@ export function PaperStage({
         <div
           key={block.id}
           className={`group relative my-4 transition-opacity ${isDraggingThis ? 'opacity-40' : ''}`}
+          style={{
+            marginBottom: block.spaceAfterPx !== undefined ? `${block.spaceAfterPx}px` : undefined,
+          }}
           {...deleteWrapperProps}
         >
           {dropIndicator}
@@ -1597,9 +1736,12 @@ export function PaperStage({
                 fontFamily: fontFamilyCss(block.font),
                 fontWeight: currentEffectiveBold ? 700 : 400,
                 fontStyle: currentEffectiveItalic ? 'italic' : 'normal',
+                fontSize: block.fontSizeScale ? `${block.fontSizeScale}em` : undefined,
               }}
               onCommit={(next) => onEditBlockText(block.id, next)}
               onToggleInlineStyle={onToggleInlineStyle}
+              onSetInlineLink={onSetInlineLink}
+              onClearInlineStyle={onClearInlineStyle}
               onSplit={onSplitBlock}
               onSplitColumns={onSplitIntoColumns}
               onFocusHandle={handleFocusEdit}
@@ -1618,6 +1760,7 @@ export function PaperStage({
                 fontFamily: fontFamilyCss(block.font),
                 fontWeight: currentEffectiveBold ? 700 : 400,
                 fontStyle: currentEffectiveItalic ? 'italic' : 'normal',
+                fontSize: block.fontSizeScale ? `${block.fontSizeScale}em` : undefined,
               }}
             >
               {renderStyledSegments(
@@ -1644,6 +1787,9 @@ export function PaperStage({
         <div
           key={block.id}
           className={`group relative my-6 paper-quote transition-opacity ${isDraggingThis ? 'opacity-40' : ''}`}
+          style={{
+            marginBottom: block.spaceAfterPx !== undefined ? `${block.spaceAfterPx}px` : undefined,
+          }}
           {...deleteWrapperProps}
         >
           {dropIndicator}
@@ -1658,6 +1804,7 @@ export function PaperStage({
               borderColor: 'rgba(82, 96, 110, 0.28)',
               backgroundColor: '#F7F8F8',
               fontFamily: fontFamilyCss(block.font),
+              fontSize: block.fontSizeScale ? `${block.fontSizeScale}em` : undefined,
             }}
           >
             {toolMode === 'edit' ? (
@@ -1679,6 +1826,8 @@ export function PaperStage({
                 }}
                 onCommit={(next) => onEditBlockText(block.id, next)}
                 onToggleInlineStyle={onToggleInlineStyle}
+                onSetInlineLink={onSetInlineLink}
+                onClearInlineStyle={onClearInlineStyle}
                 onSplit={onSplitBlock}
                 onSplitColumns={onSplitIntoColumns}
                 onFocusHandle={handleFocusEdit}
@@ -1788,6 +1937,8 @@ export function PaperStage({
                     className="min-w-0 whitespace-pre-wrap"
                     onCommit={(next) => onEditBlockText(block.id, next, idx)}
                     onToggleInlineStyle={onToggleInlineStyle}
+                    onSetInlineLink={onSetInlineLink}
+                    onClearInlineStyle={onClearInlineStyle}
                     onFocusHandle={handleFocusEdit}
                     onBlurHandle={handleBlurEdit}
                     onSelectionChange={handleEditSelectionChange}
@@ -1850,6 +2001,8 @@ export function PaperStage({
                 className="whitespace-pre-wrap min-h-[1.35em]"
                 onCommit={(next) => onEditBlockText(block.id, next, idx)}
                 onToggleInlineStyle={onToggleInlineStyle}
+                onSetInlineLink={onSetInlineLink}
+                onClearInlineStyle={onClearInlineStyle}
                 onFocusHandle={handleFocusEdit}
                 onBlurHandle={handleBlurEdit}
                 onSelectionChange={handleEditSelectionChange}
@@ -1886,6 +2039,10 @@ export function PaperStage({
           className={`group relative ${block.quoteStyle ? 'my-6 paper-quote' : 'my-4'} transition-opacity ${
             isDraggingThis ? 'opacity-40' : ''
           }`}
+          style={{
+            marginBottom: block.spaceAfterPx !== undefined ? `${block.spaceAfterPx}px` : undefined,
+            fontSize: block.fontSizeScale ? `${block.fontSizeScale}em` : undefined,
+          }}
           {...deleteWrapperProps}
         >
           {dropIndicator}
@@ -1920,6 +2077,9 @@ export function PaperStage({
           className={`group relative my-6 paper-figure transition-opacity ${
             isDraggingThis ? 'opacity-40' : ''
           }`}
+          style={{
+            marginBottom: block.spaceAfterPx !== undefined ? `${block.spaceAfterPx}px` : undefined,
+          }}
           {...deleteWrapperProps}
         >
           {dropIndicator}
@@ -1956,6 +2116,9 @@ export function PaperStage({
           className={`group relative my-6 overflow-x-auto paper-table-wrap transition-opacity ${
             isDraggingThis ? 'opacity-40' : ''
           }`}
+          style={{
+            marginBottom: block.spaceAfterPx !== undefined ? `${block.spaceAfterPx}px` : undefined,
+          }}
           {...deleteWrapperProps}
         >
           {dropIndicator}
@@ -1968,6 +2131,7 @@ export function PaperStage({
               fontFamily: fontFamilyCss(block.font ?? 'sans'),
               fontWeight: currentEffectiveBold ? 700 : 400,
               fontStyle: currentEffectiveItalic ? 'italic' : 'normal',
+              fontSize: block.fontSizeScale ? `${block.fontSizeScale}em` : undefined,
             }}
           >
             {block.headers.length > 0 && (
@@ -2021,6 +2185,9 @@ export function PaperStage({
           className={`group relative my-5 paper-code transition-opacity ${
             isDraggingThis ? 'opacity-40' : ''
           }`}
+          style={{
+            marginBottom: block.spaceAfterPx !== undefined ? `${block.spaceAfterPx}px` : undefined,
+          }}
           {...deleteWrapperProps}
         >
           {dropIndicator}
@@ -2033,10 +2200,48 @@ export function PaperStage({
               backgroundColor: '#F4F6F6',
               borderColor: 'rgba(82, 96, 110, 0.28)',
               color: '#000000',
+              fontSize: block.fontSizeScale ? `${0.82 * block.fontSizeScale}em` : undefined,
             }}
           >
-            <code>{block.code}</code>
+            <code
+              {...renderEditableTextProps(block.code, (next) => onEditCode(block.id, next))}
+            >
+              {block.code}
+            </code>
           </pre>
+        </div>
+      );
+    }
+
+    if (block.type === 'pageBreak') {
+      return (
+        <div
+          key={block.id}
+          className={`paper-page-break group relative my-6 py-2 transition-opacity ${
+            isDraggingThis ? 'opacity-40' : ''
+          }`}
+          {...deleteWrapperProps}
+        >
+          {dropIndicator}
+          {dragHandle}
+          {deleteHint}
+          {formatBar}
+          <div className="no-print flex items-center gap-3">
+            <div
+              className="flex-1 border-t border-dashed"
+              style={{ borderColor: 'rgba(82, 96, 110, 0.45)' }}
+            />
+            <span
+              className="font-mono-tabular text-[10px] tracking-wider"
+              style={{ color: '#52606E' }}
+            >
+              PAGE BREAK
+            </span>
+            <div
+              className="flex-1 border-t border-dashed"
+              style={{ borderColor: 'rgba(82, 96, 110, 0.45)' }}
+            />
+          </div>
         </div>
       );
     }
@@ -2054,29 +2259,233 @@ export function PaperStage({
         {deleteHint}
         {formatBar}
         <hr className="border-0 border-t" style={{ borderColor: 'rgba(82, 96, 110, 0.35)' }} />
+        {(toolMode === 'edit' || toolMode === 'format') && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onInsertBlock('paragraph', block.id);
+            }}
+            title="Insert paragraph below"
+            className="no-print absolute -bottom-2.5 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-1 rounded border px-1.5 py-0.5 font-sans-ui text-[10px] shadow-xs group-hover:inline-flex cursor-pointer"
+            style={{
+              backgroundColor: '#252F2F',
+              borderColor: '#393F3F',
+              color: '#d6dad6',
+            }}
+          >
+            <Plus className="h-2.5 w-2.5" />
+            <span>Paragraph</span>
+          </button>
+        )}
       </div>
     );
   };
 
+  // Resolve active inline selection info for the pinned top toolbar
+  const pinnedTarget =
+    toolMode === 'edit' && activeEditSelection
+      ? activeEditSelection
+      : toolMode === 'format' && pendingStyle
+        ? pendingStyle
+        : null;
+  const pinnedTargetBlock = pinnedTarget
+    ? doc.blocks.find((b) => b.id === pinnedTarget.blockId)
+    : undefined;
+  const pinnedKey = pinnedTarget
+    ? pinnedTarget.itemIndex !== undefined
+      ? `${pinnedTarget.blockId}:${pinnedTarget.itemIndex}`
+      : pinnedTarget.blockId
+    : '';
+  const pinnedMarks = pinnedTarget ? stylesByBlock.get(pinnedKey) || [] : [];
+  const pinnedBaseFont: FontChoice =
+    pinnedTargetBlock && 'font' in pinnedTargetBlock && pinnedTargetBlock.font
+      ? pinnedTargetBlock.font
+      : pinnedTargetBlock?.type === 'heading'
+        ? resolvedHeadingFont
+        : settings.fontFamily;
+  const pinnedBaseBold =
+    pinnedTargetBlock && 'bold' in pinnedTargetBlock
+      ? pinnedTargetBlock.bold ?? pinnedTargetBlock.type === 'heading'
+      : false;
+  const pinnedBaseItalic =
+    pinnedTargetBlock && 'italic' in pinnedTargetBlock
+      ? pinnedTargetBlock.italic ?? pinnedTargetBlock.type === 'blockquote'
+      : false;
+  const pinnedBaseMono = pinnedBaseFont === 'mono';
+  const pinnedBoldActive = pinnedTarget
+    ? isRangeFullyStyled(pinnedMarks, pinnedTarget.start, pinnedTarget.end, 'bold', pinnedBaseBold)
+    : false;
+  const pinnedItalicActive = pinnedTarget
+    ? isRangeFullyStyled(
+        pinnedMarks,
+        pinnedTarget.start,
+        pinnedTarget.end,
+        'italic',
+        pinnedBaseItalic
+      )
+    : false;
+  const pinnedMonoActive = pinnedTarget
+    ? isRangeFullyStyled(pinnedMarks, pinnedTarget.start, pinnedTarget.end, 'mono', pinnedBaseMono)
+    : false;
+  const pinnedActiveLink = pinnedTarget
+    ? getRangeLink(pinnedMarks, pinnedTarget.start, pinnedTarget.end)
+    : undefined;
+  const insertAnchorBlockId =
+    toolMode === 'edit'
+      ? focusedEditBlockId ?? undefined
+      : toolMode === 'format'
+        ? activeFormatBlockId ?? undefined
+        : undefined;
+
   return (
-    <div
-      className="print-stage flex-1 overflow-y-auto px-4 py-8 sm:px-8 sm:py-10"
-      style={styleVars}
-    >
-      <div className="paper-prose-container mx-auto transition-all duration-150">
-        <article
-          ref={sheetRef}
-          onMouseUp={handleMouseUp}
-          className={`paper-sheet relative rounded-sm px-6 py-10 sm:px-12 sm:py-14 ${
-            toolMode === 'delete'
-              ? 'mode-delete'
-              : toolMode === 'edit'
-                ? 'mode-edit'
-                : toolMode === 'format'
-                  ? 'mode-format'
-                  : 'mode-highlight'
-          }`}
+    <div className="flex min-w-0 flex-1 flex-col">
+      <PinnedToolbar
+        toolMode={toolMode}
+        onChangeToolMode={onChangeToolMode}
+        hasSelection={Boolean(pinnedTarget)}
+        isBoldActive={pinnedBoldActive}
+        isItalicActive={pinnedItalicActive}
+        isMonoActive={pinnedMonoActive}
+        activeLink={pinnedActiveLink}
+        onToggleStyle={(prop) => {
+          if (toolMode === 'edit') {
+            activeEditHandleRef.current?.applyInlineStyle(prop);
+          } else if (toolMode === 'format' && pendingStyle) {
+            pendingFormatSelectionRef.current = {
+              blockId: pendingStyle.blockId,
+              itemIndex: pendingStyle.itemIndex,
+              start: pendingStyle.start,
+              end: pendingStyle.end,
+            };
+            onToggleInlineStyle(
+              pendingStyle.blockId,
+              pendingStyle.start,
+              pendingStyle.end,
+              prop,
+              pendingStyle.itemIndex
+            );
+          }
+        }}
+        onPrepareLink={() => {
+          if (pinnedTarget) {
+            linkTargetRef.current = {
+              blockId: pinnedTarget.blockId,
+              itemIndex: pinnedTarget.itemIndex,
+              start: pinnedTarget.start,
+              end: pinnedTarget.end,
+              mode: toolMode,
+            };
+          } else {
+            linkTargetRef.current = null;
+          }
+        }}
+        onApplyLink={(url) => {
+          const target = linkTargetRef.current;
+          linkTargetRef.current = null;
+          if (target) {
+            if (target.mode === 'format') {
+              pendingFormatSelectionRef.current = {
+                blockId: target.blockId,
+                itemIndex: target.itemIndex,
+                start: target.start,
+                end: target.end,
+              };
+            }
+            onSetInlineLink(
+              target.blockId,
+              target.start,
+              target.end,
+              url,
+              target.itemIndex
+            );
+            return;
+          }
+          if (toolMode === 'edit') {
+            activeEditHandleRef.current?.applyLink(url);
+          } else if (toolMode === 'format' && pendingStyle) {
+            pendingFormatSelectionRef.current = {
+              blockId: pendingStyle.blockId,
+              itemIndex: pendingStyle.itemIndex,
+              start: pendingStyle.start,
+              end: pendingStyle.end,
+            };
+            onSetInlineLink(
+              pendingStyle.blockId,
+              pendingStyle.start,
+              pendingStyle.end,
+              url,
+              pendingStyle.itemIndex
+            );
+          }
+        }}
+        onClearStyle={() => {
+          if (toolMode === 'edit') {
+            activeEditHandleRef.current?.clearStyles();
+          } else if (toolMode === 'format' && pendingStyle) {
+            onClearInlineStyle(
+              pendingStyle.blockId,
+              pendingStyle.start,
+              pendingStyle.end,
+              pendingStyle.itemIndex
+            );
+            setPendingStyle(null);
+            window.getSelection()?.removeAllRanges();
+          }
+        }}
+        onInsertBlock={(kind) => onInsertBlock(kind, insertAnchorBlockId)}
+        onInsertImage={(file) => onInsertImage(file, insertAnchorBlockId)}
+        onSaveProject={onSaveProject}
+        zoom={zoom}
+        fitMode={fitMode}
+        onZoomChange={(next) => {
+          setFitMode(false);
+          setZoom(next);
+        }}
+        onFitToggle={() => {
+          if (fitMode) {
+            setFitMode(false);
+            setZoom(1);
+          } else {
+            setFitMode(true);
+          }
+        }}
+      />
+      <div
+        ref={stageScrollRef}
+        className="print-stage flex-1 overflow-auto px-4 py-8 sm:px-8 sm:py-10"
+        style={styleVars}
+      >
+        <div
+          className="paper-letter-wrap mx-auto"
+          style={{ zoom: zoom !== 1 ? zoom : undefined }}
         >
+          <article
+            ref={sheetRef}
+            onMouseUp={handleMouseUp}
+            className={`paper-sheet paper-letter-sheet relative rounded-sm ${
+              toolMode === 'delete'
+                ? 'mode-delete'
+                : toolMode === 'edit'
+                  ? 'mode-edit'
+                  : toolMode === 'format'
+                    ? 'mode-format'
+                    : 'mode-highlight'
+            }`}
+          >
+          {/* Subtle non-printing guide marking approximate US Letter page breaks */}
+          <div
+            aria-hidden="true"
+            className="no-print pointer-events-none absolute"
+            style={{
+              top: 'var(--doc-margin-in)',
+              bottom: 'var(--doc-margin-in)',
+              left: 'var(--doc-margin-in)',
+              right: 'var(--doc-margin-in)',
+              backgroundImage:
+                'repeating-linear-gradient(to bottom, transparent 0, transparent calc(11in - 2 * var(--doc-margin-in) - 1px), rgba(82, 96, 110, 0.24) calc(11in - 2 * var(--doc-margin-in) - 1px), rgba(82, 96, 110, 0.24) calc(11in - 2 * var(--doc-margin-in)))',
+            }}
+          />
           {/* Floating Inline Bold / Italic / Mono Selection Popover (Format mode) */}
           {pendingStyle && toolMode === 'format' && (() => {
             const key =
@@ -2352,9 +2761,7 @@ export function PaperStage({
           {/* Main Grid: single column OR prose + margin notes */}
           <div
             className={
-              showMarginNotes
-                ? 'print-margin-grid grid gap-8 md:grid-cols-[minmax(0,1fr)_220px]'
-                : ''
+              showMarginNotes ? 'paper-margin-grid print-margin-grid' : ''
             }
           >
             <div className="min-w-0">
@@ -2656,6 +3063,7 @@ export function PaperStage({
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 }
