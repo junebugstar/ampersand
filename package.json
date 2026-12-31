@@ -19,7 +19,9 @@
     "electron:start": "npm run build && electron-forge start",
     "electron:package": "npm run build && electron-forge package",
     "electron:make": "npm run build && electron-forge make",
-    "postelectron:make": "./scripts/copy-release.sh"
+    "release:copy": "./scripts/copy-release.sh",
+    "release:gh": "./scripts/publish-release.sh",
+    "release:ship": "npm run electron:make && npm run release:copy && npm run release:gh"
   },
   "dependencies": {
     "@fontsource/dm-mono": "^6.0.0",
