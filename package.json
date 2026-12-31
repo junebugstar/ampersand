@@ -19,8 +19,8 @@
     "electron:start": "npm run build && electron-forge start",
     "electron:package": "npm run build && electron-forge package",
     "electron:make": "npm run build && electron-forge make",
-    "release:copy": "./scripts/copy-release.sh",
-    "release:gh": "./scripts/publish-release.sh",
+    "release:copy": "bash ./scripts/copy-release.sh",
+    "release:gh": "bash ./scripts/publish-release.sh",
     "release:ship": "npm run electron:make && npm run release:copy && npm run release:gh"
   },
   "dependencies": {
