@@ -1,5 +1,7 @@
 import type { TextHighlight, TextStyleMark } from '../types.ts';
 
+export type InlineStyleProp = 'bold' | 'italic' | 'mono';
+
 export interface StyledRun {
   text: string;
   color?: TextHighlight['color'];
@@ -7,19 +9,21 @@ export interface StyledRun {
   noteHlId?: string;
   bold: boolean;
   italic: boolean;
+  mono: boolean;
 }
 
 /**
  * Slices `text` at the union of highlight and inline style boundaries so
- * overlapping highlights, bold spans, and italic spans render cleanly both
- * on screen and in exported PDFs without embedding raw HTML.
+ * overlapping highlights, bold, italic, and monospace spans render cleanly
+ * without embedding raw HTML.
  */
 export function buildStyledRuns(
   text: string,
   highlights: TextHighlight[],
   styleMarks: TextStyleMark[],
   baseBold: boolean,
-  baseItalic: boolean
+  baseItalic: boolean,
+  baseMono = false
 ): StyledRun[] {
   if (!text) return [];
 
@@ -31,7 +35,7 @@ export function buildStyledRuns(
   );
 
   if (validHl.length === 0 && validMarks.length === 0) {
-    return [{ text, bold: baseBold, italic: baseItalic }];
+    return [{ text, bold: baseBold, italic: baseItalic, mono: baseMono }];
   }
 
   const cuts = new Set<number>([0, text.length]);
@@ -61,10 +65,12 @@ export function buildStyledRuns(
 
     let bold = baseBold;
     let italic = baseItalic;
+    let mono = baseMono;
     for (const m of validMarks) {
       if (m.start <= a && m.end >= b) {
         if (m.bold !== undefined) bold = m.bold;
         if (m.italic !== undefined) italic = m.italic;
+        if (m.mono !== undefined) mono = m.mono;
       }
     }
 
@@ -76,6 +82,7 @@ export function buildStyledRuns(
       noteHlId,
       bold,
       italic,
+      mono,
     });
   }
 
@@ -89,7 +96,8 @@ export function buildStyledRuns(
       prev.color === run.color &&
       prev.hlId === run.hlId &&
       prev.bold === run.bold &&
-      prev.italic === run.italic
+      prev.italic === run.italic &&
+      prev.mono === run.mono
     ) {
       prev.text += run.text;
       prev.noteHlId = run.noteHlId;
@@ -109,7 +117,7 @@ export function isRangeFullyStyled(
   marks: TextStyleMark[],
   start: number,
   end: number,
-  prop: 'bold' | 'italic',
+  prop: InlineStyleProp,
   baseValue: boolean
 ): boolean {
   if (end <= start) return false;
@@ -136,8 +144,8 @@ export function isRangeFullyStyled(
 }
 
 /**
- * Applies a boolean override for `prop` ('bold' | 'italic') over [start, end)
- * while preserving the orthogonal style property on overlapping spans.
+ * Applies a boolean override for `prop` ('bold' | 'italic' | 'mono') over [start, end)
+ * while preserving the other inline style properties on overlapping spans.
  */
 export function applyInlineStyleToRange(
   existing: TextStyleMark[],
@@ -146,10 +154,11 @@ export function applyInlineStyleToRange(
   text: string,
   start: number,
   end: number,
-  prop: 'bold' | 'italic',
+  prop: InlineStyleProp,
   nextValue: boolean,
   baseBold: boolean,
-  baseItalic: boolean
+  baseItalic: boolean,
+  baseMono = false
 ): TextStyleMark[] {
   const safeStart = Math.max(0, Math.min(text.length, start));
   const safeEnd = Math.max(safeStart, Math.min(text.length, end));
@@ -206,20 +215,25 @@ export function applyInlineStyleToRange(
     const b = sortedCuts[i + 1];
     if (b <= a) continue;
 
-    let otherPropVal: boolean | undefined;
-    const otherProp: 'bold' | 'italic' = prop === 'bold' ? 'italic' : 'bold';
+    let bold: boolean | undefined;
+    let italic: boolean | undefined;
+    let mono: boolean | undefined;
     for (const m of sameTarget) {
-      if (m.start <= a && m.end >= b && m[otherProp] !== undefined) {
-        otherPropVal = m[otherProp];
+      if (m.start <= a && m.end >= b) {
+        if (m.bold !== undefined) bold = m.bold;
+        if (m.italic !== undefined) italic = m.italic;
+        if (m.mono !== undefined) mono = m.mono;
       }
     }
 
-    const bold = prop === 'bold' ? nextValue : otherPropVal;
-    const italic = prop === 'italic' ? nextValue : otherPropVal;
+    if (prop === 'bold') bold = nextValue;
+    else if (prop === 'italic') italic = nextValue;
+    else if (prop === 'mono') mono = nextValue;
 
     const boldRedundant = bold === undefined || bold === baseBold;
     const italicRedundant = italic === undefined || italic === baseItalic;
-    if (boldRedundant && italicRedundant) continue;
+    const monoRedundant = mono === undefined || mono === baseMono;
+    if (boldRedundant && italicRedundant && monoRedundant) continue;
 
     nextSame.push({
       id: makeId(),
@@ -230,6 +244,7 @@ export function applyInlineStyleToRange(
       quote: text.slice(a, b),
       bold: boldRedundant ? undefined : bold,
       italic: italicRedundant ? undefined : italic,
+      mono: monoRedundant ? undefined : mono,
     });
   }
 
@@ -242,7 +257,8 @@ export function applyInlineStyleToRange(
       prev &&
       prev.end === m.start &&
       prev.bold === m.bold &&
-      prev.italic === m.italic
+      prev.italic === m.italic &&
+      prev.mono === m.mono
     ) {
       prev.end = m.end;
       prev.quote = text.slice(prev.start, prev.end);
@@ -255,7 +271,7 @@ export function applyInlineStyleToRange(
 }
 
 /**
- * Removes all inline bold/italic overrides intersecting [start, end).
+ * Removes all inline bold/italic/mono overrides intersecting [start, end).
  */
 export function clearInlineStyleInRange(
   existing: TextStyleMark[],
@@ -300,4 +316,77 @@ export function clearInlineStyleInRange(
     }
   }
   return next;
+}
+
+/**
+ * Remaps character-offset ranges from `prevText` to `nextText` using exact
+ * common-prefix / common-suffix diffing. Keeps duplicate words anchored in
+ * place, expands spans when typing inside them, and shrinks/drops spans when
+ * deleted—never jumping formatting to a different occurrence via indexOf().
+ */
+export function remapRangesForTextEdit<
+  T extends { start: number; end: number; quote: string }
+>(prevText: string, nextText: string, items: T[]): T[] {
+  if (prevText === nextText || items.length === 0) return items;
+
+  let prefix = 0;
+  const minLen = Math.min(prevText.length, nextText.length);
+  while (prefix < minLen && prevText[prefix] === nextText[prefix]) {
+    prefix++;
+  }
+
+  let prevEnd = prevText.length;
+  let nextEnd = nextText.length;
+  while (
+    prevEnd > prefix &&
+    nextEnd > prefix &&
+    prevText[prevEnd - 1] === nextText[nextEnd - 1]
+  ) {
+    prevEnd--;
+    nextEnd--;
+  }
+
+  const delta = nextEnd - prevEnd;
+
+  const result: T[] = [];
+  for (const item of items) {
+    let start = item.start;
+    let end = item.end;
+
+    // Entire range sits cleanly before the edited slice
+    if (end <= prefix) {
+      // unchanged
+    } else if (start >= prevEnd) {
+      // Entire range sits cleanly after the edited slice
+      start += delta;
+      end += delta;
+    } else {
+      // Range overlaps the edited slice
+      if (start > prefix) {
+        // Starts inside the deleted/replaced region
+        start = Math.min(nextEnd, Math.max(prefix, start + delta));
+      }
+      if (end >= prevEnd) {
+        // Ends at or past the edited slice -> shift end by delta
+        end += delta;
+      } else {
+        // Ends inside the edited slice -> clamp within new slice
+        end = Math.min(nextEnd, Math.max(start, Math.min(end, nextEnd)));
+      }
+      // If user typed right inside a mark (start < prefix && end > prevEnd), end shifted cleanly!
+    }
+
+    start = Math.max(0, Math.min(nextText.length, start));
+    end = Math.max(start, Math.min(nextText.length, end));
+    if (end <= start) continue;
+
+    result.push({
+      ...item,
+      start,
+      end,
+      quote: nextText.slice(start, end),
+    });
+  }
+
+  return result;
 }

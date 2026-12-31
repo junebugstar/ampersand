@@ -4,6 +4,7 @@ import {
   AlignRight,
   Bold,
   Check,
+  Columns2,
   GripVertical,
   ImageOff,
   Italic,
@@ -18,6 +19,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { buildStyledRuns, isRangeFullyStyled } from '../lib/textRuns.ts';
+import type { InlineStyleProp } from '../lib/textRuns.ts';
 import { normalizeUnicodeHex, resolveUnicodeBullet } from '../lib/unicode.ts';
 import { HIGHLIGHT_SWATCHES } from '../types.ts';
 import type {
@@ -63,7 +65,7 @@ interface PaperStageProps {
     blockId: string,
     start: number,
     end: number,
-    prop: 'bold' | 'italic',
+    prop: InlineStyleProp,
     itemIndex?: number,
     liveText?: string
   ) => void;
@@ -81,6 +83,8 @@ interface PaperStageProps {
   onSetBlockListFormat: (blockId: string, format: 'none' | 'bullet' | 'numbered') => void;
   onBatchListFormat: (blockIds: string[], format: 'none' | 'bullet' | 'numbered') => void;
   onSplitBlock: (blockId: string, splitOffset?: number, liveText?: string) => void;
+  onSplitIntoColumns: (blockId: string, splitOffset?: number, liveText?: string) => void;
+  onUnstackColumns: (columnGroup: string) => void;
   onSetListBullet: (
     blockId: string,
     bulletStyle: ListBulletStyle | undefined,
@@ -109,6 +113,7 @@ interface InlineStyleSelection {
   left: number;
   baseBold: boolean;
   baseItalic: boolean;
+  baseMono: boolean;
   boldWeight: 600 | 700;
 }
 
@@ -161,27 +166,37 @@ function renderStyledSegments(
   noteNumberById: Map<string, number>,
   baseBold: boolean,
   baseItalic: boolean,
-  boldWeight: 600 | 700 = 700
+  boldWeight: 600 | 700 = 700,
+  baseMono = false,
+  nonMonoFontCss = 'var(--font-serif)'
 ): ReactNode {
-  const runs = buildStyledRuns(text, highlights, styleMarks, baseBold, baseItalic);
+  const runs = buildStyledRuns(text, highlights, styleMarks, baseBold, baseItalic, baseMono);
   if (runs.length === 0) return text;
   if (
     runs.length === 1 &&
     !runs[0].color &&
     !runs[0].noteHlId &&
     runs[0].bold === baseBold &&
-    runs[0].italic === baseItalic
+    runs[0].italic === baseItalic &&
+    runs[0].mono === baseMono
   ) {
     return text;
   }
 
   return runs.map((run, idx) => {
     const num = run.noteHlId ? noteNumberById.get(run.noteHlId) : undefined;
-    const styleDiffers = run.bold !== baseBold || run.italic !== baseItalic;
+    const monoDiffers = run.mono !== baseMono;
+    const styleDiffers = run.bold !== baseBold || run.italic !== baseItalic || monoDiffers;
     const inlineStyle: React.CSSProperties | undefined = styleDiffers
       ? {
           fontWeight: run.bold ? boldWeight : 400,
           fontStyle: run.italic ? 'italic' : 'normal',
+          ...(monoDiffers
+            ? {
+                fontFamily: run.mono ? 'var(--font-mono)' : nonMonoFontCss,
+                fontSize: run.mono ? '0.92em' : '1em',
+              }
+            : {}),
         }
       : undefined;
 
@@ -229,10 +244,7 @@ function getCaretOffsetInElement(container: HTMLElement): number | null {
     if (!sel || sel.rangeCount === 0) return null;
     const range = sel.getRangeAt(0);
     if (!container.contains(range.startContainer)) return null;
-    const preRange = range.cloneRange();
-    preRange.selectNodeContents(container);
-    preRange.setEnd(range.startContainer, range.startOffset);
-    return normalizeEditableText(preRange.toString()).length;
+    return getNormalizedPointOffset(container, range.startContainer, range.startOffset);
   } catch {
     return null;
   }
@@ -251,15 +263,52 @@ function insertPlainNewlineAtCaret(): void {
   sel.addRange(range);
 }
 
+function getNormalizedPointOffset(
+  container: HTMLElement,
+  targetNode: Node,
+  targetOffset: number
+): number | null {
+  try {
+    const boundary = document.createRange();
+    boundary.setStart(targetNode, targetOffset);
+    boundary.collapse(true);
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    let node: Node | null;
+    let total = 0;
+    while ((node = walker.nextNode())) {
+      const raw = node.textContent || '';
+      if (node === targetNode) {
+        return total + normalizeEditableText(raw.slice(0, targetOffset)).length;
+      }
+      if (boundary.comparePoint(node, 0) >= 0) {
+        return total;
+      }
+      total += normalizeEditableText(raw).length;
+    }
+    return total;
+  } catch {
+    return null;
+  }
+}
+
+function getElementPlainText(container: HTMLElement): string {
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let node: Node | null;
+  let out = '';
+  while ((node = walker.nextNode())) {
+    out += node.textContent || '';
+  }
+  return normalizeEditableText(out);
+}
+
 function computeSelectionOffsets(container: HTMLElement, range: Range): { start: number; end: number } | null {
   try {
-    const preRange = range.cloneRange();
-    preRange.selectNodeContents(container);
-    preRange.setEnd(range.startContainer, range.startOffset);
-    const start = preRange.toString().length;
-    const selectedText = range.toString();
-    const end = start + selectedText.length;
-    if (end <= start) return null;
+    if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
+      return null;
+    }
+    const start = getNormalizedPointOffset(container, range.startContainer, range.startOffset);
+    const end = getNormalizedPointOffset(container, range.endContainer, range.endOffset);
+    if (start === null || end === null || end <= start) return null;
     return { start, end };
   } catch {
     return null;
@@ -279,14 +328,15 @@ function restoreSelectionOffsets(container: HTMLElement, start: number, end: num
     let endOffset = 0;
 
     while ((node = walker.nextNode())) {
-      const len = (node.textContent || '').length;
+      const text = normalizeEditableText(node.textContent || '');
+      const len = text.length;
       if (startNode === null && offset + len >= start) {
         startNode = node;
-        startOffset = Math.max(0, start - offset);
+        startOffset = Math.max(0, Math.min((node.textContent || '').length, start - offset));
       }
       if (endNode === null && offset + len >= end) {
         endNode = node;
-        endOffset = Math.max(0, end - offset);
+        endOffset = Math.max(0, Math.min((node.textContent || '').length, end - offset));
         break;
       }
       offset += len;
@@ -343,6 +393,8 @@ export function PaperStage({
   onSetBlockListFormat,
   onBatchListFormat,
   onSplitBlock,
+  onSplitIntoColumns,
+  onUnstackColumns,
   onSetListBullet,
   onInsertDivider,
 }: PaperStageProps) {
@@ -350,6 +402,12 @@ export function PaperStage({
   const focusedEditElRef = useRef<HTMLElement | null>(null);
   const pendingEditSelectionRef = useRef<{
     editKey: string;
+    blockId: string;
+    itemIndex?: number;
+    start: number;
+    end: number;
+  } | null>(null);
+  const pendingFormatSelectionRef = useRef<{
     blockId: string;
     itemIndex?: number;
     start: number;
@@ -393,6 +451,18 @@ export function PaperStage({
   }, [toolMode]);
 
   useEffect(() => {
+    if (toolMode === 'format' && pendingFormatSelectionRef.current) {
+      const target = pendingFormatSelectionRef.current;
+      pendingFormatSelectionRef.current = null;
+      const selector =
+        target.itemIndex !== undefined
+          ? `[data-styleable="true"][data-hl-block="${target.blockId}"][data-hl-item="${target.itemIndex}"]`
+          : `[data-styleable="true"][data-hl-block="${target.blockId}"]`;
+      const el = sheetRef.current?.querySelector(selector) as HTMLElement | null;
+      if (el) {
+        restoreSelectionOffsets(el, target.start, target.end);
+      }
+    }
     if (toolMode !== 'edit' || !pendingEditSelectionRef.current) return;
     const pendingSel = pendingEditSelectionRef.current;
     pendingEditSelectionRef.current = null;
@@ -477,13 +547,27 @@ export function PaperStage({
         !e.altKey
       ) {
         const key = e.key.toLowerCase();
-        if (key === 'b' || key === 'i') {
+        const prop: InlineStyleProp | null =
+          !e.shiftKey && key === 'b'
+            ? 'bold'
+            : !e.shiftKey && key === 'i'
+              ? 'italic'
+              : e.shiftKey && key === 'm'
+                ? 'mono'
+                : null;
+        if (prop) {
           e.preventDefault();
+          pendingFormatSelectionRef.current = {
+            blockId: pendingStyle.blockId,
+            itemIndex: pendingStyle.itemIndex,
+            start: pendingStyle.start,
+            end: pendingStyle.end,
+          };
           onToggleInlineStyle(
             pendingStyle.blockId,
             pendingStyle.start,
             pendingStyle.end,
-            key === 'b' ? 'bold' : 'italic',
+            prop,
             pendingStyle.itemIndex
           );
         }
@@ -645,8 +729,13 @@ export function PaperStage({
       ) {
         return;
       }
+      const resolvedHeading: FontChoice =
+        settings.headingFont === 'match' ? settings.fontFamily : settings.headingFont;
+      const effectiveBlockFont: FontChoice =
+        targetBlock.font ?? (targetBlock.type === 'heading' ? resolvedHeading : settings.fontFamily);
       const baseBold = targetBlock.bold ?? targetBlock.type === 'heading';
       const baseItalic = targetBlock.italic ?? targetBlock.type === 'blockquote';
+      const baseMono = effectiveBlockFont === 'mono';
       const relTop = rangeRect.top - sheetRect.top;
       const top =
         relTop > 46
@@ -662,10 +751,11 @@ export function PaperStage({
         top,
         left: Math.min(
           Math.max(12, rangeRect.left - sheetRect.left),
-          Math.max(12, sheetRect.width - 180)
+          Math.max(12, sheetRect.width - 240)
         ),
         baseBold,
         baseItalic,
+        baseMono,
         boldWeight: targetBlock.type === 'heading' ? 600 : 700,
       });
       return;
@@ -755,9 +845,24 @@ export function PaperStage({
       onSplitBlock(blockId);
       return;
     }
-    const liveText = normalizeEditableText(el.textContent || '');
+    const liveText = getElementPlainText(el);
     const caret = getCaretOffsetInElement(el);
+    skipNextBlurCommitRef.current = makeEditKey(blockId);
     onSplitBlock(blockId, caret ?? Math.floor(liveText.length / 2), liveText);
+    setFocusedEditBlockId(null);
+    focusedEditElRef.current = null;
+    el.blur();
+  };
+
+  const triggerColumnSplitAtCaret = (blockId: string, el: HTMLElement | null) => {
+    if (!el) {
+      onSplitIntoColumns(blockId);
+      return;
+    }
+    const liveText = getElementPlainText(el);
+    const caret = getCaretOffsetInElement(el);
+    skipNextBlurCommitRef.current = makeEditKey(blockId);
+    onSplitIntoColumns(blockId, caret ?? Math.floor(liveText.length / 2), liveText);
     setFocusedEditBlockId(null);
     focusedEditElRef.current = null;
     el.blur();
@@ -766,7 +871,7 @@ export function PaperStage({
   const applyInlineStyleFromEditEl = (
     blockId: string,
     el: HTMLElement | null,
-    prop: 'bold' | 'italic',
+    prop: InlineStyleProp,
     itemIndex?: number
   ) => {
     if (!el) return;
@@ -776,7 +881,7 @@ export function PaperStage({
     if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return;
     const offsets = computeSelectionOffsets(el, range);
     if (!offsets) return;
-    const liveText = normalizeEditableText(el.textContent || '');
+    const liveText = getElementPlainText(el);
     const end = Math.min(liveText.length, offsets.end);
     const start = Math.max(0, Math.min(offsets.start, end));
     if (end <= start) return;
@@ -816,8 +921,9 @@ export function PaperStage({
                 )
               : undefined,
           onFocus: (e: React.FocusEvent<HTMLElement>) => {
-            if (options?.splittableBlockId) {
-              setFocusedEditBlockId(options.splittableBlockId);
+            const targetBlockId = options?.splittableBlockId ?? options?.styleBlockId;
+            if (targetBlockId) {
+              setFocusedEditBlockId(targetBlockId);
               focusedEditElRef.current = e.currentTarget;
             }
           },
@@ -830,12 +936,14 @@ export function PaperStage({
                   )
                 : null;
             if (editKey && skipNextBlurCommitRef.current === editKey) {
+              skipNextBlurCommitRef.current = null;
               return;
             }
-            const next = normalizeEditableText(e.currentTarget.textContent || '');
-            if (options?.splittableBlockId) {
+            const next = getElementPlainText(e.currentTarget);
+            const targetBlockId = options?.splittableBlockId ?? options?.styleBlockId;
+            if (targetBlockId) {
               setFocusedEditBlockId((prev) =>
-                prev === options.splittableBlockId ? null : prev
+                prev === targetBlockId ? null : prev
               );
             }
             if (focusedEditElRef.current === e.currentTarget) {
@@ -848,21 +956,44 @@ export function PaperStage({
           },
           onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
             if (e.key === 'Escape') {
-              e.currentTarget.textContent = currentText;
+              const editKey =
+                options?.styleBlockId || options?.splittableBlockId
+                  ? makeEditKey(
+                      (options.styleBlockId ?? options.splittableBlockId)!,
+                      options.styleItemIndex
+                    )
+                  : null;
+              if (editKey) {
+                skipNextBlurCommitRef.current = editKey;
+                setEditRenderRevisions((prev) => ({
+                  ...prev,
+                  [editKey]: (prev[editKey] ?? 0) + 1,
+                }));
+              } else {
+                e.currentTarget.textContent = currentText;
+              }
               e.currentTarget.blur();
               return;
             }
             if ((e.metaKey || e.ctrlKey) && !e.altKey) {
               const lower = e.key.toLowerCase();
               const targetBlockId = options?.styleBlockId ?? options?.splittableBlockId;
-              if ((lower === 'b' || lower === 'i') && targetBlockId) {
+              const prop: InlineStyleProp | null =
+                !e.shiftKey && lower === 'b'
+                  ? 'bold'
+                  : !e.shiftKey && lower === 'i'
+                    ? 'italic'
+                    : e.shiftKey && lower === 'm'
+                      ? 'mono'
+                      : null;
+              if (prop && targetBlockId) {
                 const sel = window.getSelection();
                 if (sel && !sel.isCollapsed) {
                   e.preventDefault();
                   applyInlineStyleFromEditEl(
                     targetBlockId,
                     e.currentTarget,
-                    lower === 'b' ? 'bold' : 'italic',
+                    prop,
                     options?.styleItemIndex
                   );
                   return;
@@ -1098,6 +1229,11 @@ export function PaperStage({
     const currentEffectiveItalic = supportsFont
       ? block.italic ?? block.type === 'blockquote'
       : false;
+    const currentEffectiveMono = currentEffectiveFont === 'mono';
+    const fallbackNonMonoFontCss =
+      settings.fontFamily === 'sans' ? 'var(--font-sans)' : 'var(--font-serif)';
+    const activeColumnGroup =
+      'columnGroup' in block ? block.columnGroup : undefined;
     const currentEffectiveAlign: TextAlignment =
       block.type === 'image'
         ? block.align ?? settings.imageAlignment
@@ -1434,6 +1570,27 @@ export function PaperStage({
                 <Scissors className="h-3 w-3" />
                 <span>Split</span>
               </button>
+              <button
+                type="button"
+                onClick={() =>
+                  activeColumnGroup
+                    ? onUnstackColumns(activeColumnGroup)
+                    : onSplitIntoColumns(block.id)
+                }
+                title={
+                  activeColumnGroup
+                    ? 'Stack these two columns back into full-width text boxes'
+                    : 'Split this text box into two side-by-side columns'
+                }
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
+                  activeColumnGroup
+                    ? 'bg-[#77817F] text-[#000000] font-medium'
+                    : 'text-[#d6dad6] hover:bg-[#393F3F]'
+                }`}
+              >
+                <Columns2 className="h-3 w-3" />
+                <span>{activeColumnGroup ? 'Stack' : '2 Col'}</span>
+              </button>
               <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
             </>
           )}
@@ -1475,9 +1632,11 @@ export function PaperStage({
     const isSelInThisBlock =
       toolMode === 'edit' &&
       activeEditSelection !== null &&
-      activeEditSelection.blockId === block.id &&
-      activeEditSelection.itemIndex === undefined;
-    const editSelMarks = isSelInThisBlock ? stylesByBlock.get(block.id) || [] : [];
+      activeEditSelection.blockId === block.id;
+    const editSelItemIndex = isSelInThisBlock ? activeEditSelection.itemIndex : undefined;
+    const editSelKey =
+      editSelItemIndex !== undefined ? `${block.id}:${editSelItemIndex}` : block.id;
+    const editSelMarks = isSelInThisBlock ? stylesByBlock.get(editSelKey) || [] : [];
     const editBoldActive = isSelInThisBlock
       ? isRangeFullyStyled(
           editSelMarks,
@@ -1496,15 +1655,26 @@ export function PaperStage({
           currentEffectiveItalic
         )
       : false;
+    const editMonoActive = isSelInThisBlock
+      ? isRangeFullyStyled(
+          editSelMarks,
+          activeEditSelection.start,
+          activeEditSelection.end,
+          'mono',
+          currentEffectiveMono
+        )
+      : false;
+    const isSplittableEditBlock =
+      block.type === 'paragraph' ||
+      block.type === 'blockquote' ||
+      block.type === 'heading';
 
     const editActionBar =
       toolMode === 'edit' &&
       focusedEditBlockId === block.id &&
-      (block.type === 'paragraph' ||
-        block.type === 'blockquote' ||
-        block.type === 'heading') ? (
+      (isSplittableEditBlock || block.type === 'list') ? (
         <div
-          className="no-print absolute -top-7 right-0 z-20 inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 font-sans-ui text-[10px] shadow-md"
+          className="no-print absolute -top-7 right-0 z-20 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-sans-ui text-[10px] shadow-md"
           style={{
             backgroundColor: '#252F2F',
             borderColor: '#393F3F',
@@ -1515,7 +1685,12 @@ export function PaperStage({
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() =>
-              applyInlineStyleFromEditEl(block.id, focusedEditElRef.current, 'bold')
+              applyInlineStyleFromEditEl(
+                block.id,
+                focusedEditElRef.current,
+                'bold',
+                editSelItemIndex
+              )
             }
             title="Bold selected words (Ctrl/Cmd+B)"
             aria-label="Bold selected words"
@@ -1532,7 +1707,12 @@ export function PaperStage({
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() =>
-              applyInlineStyleFromEditEl(block.id, focusedEditElRef.current, 'italic')
+              applyInlineStyleFromEditEl(
+                block.id,
+                focusedEditElRef.current,
+                'italic',
+                editSelItemIndex
+              )
             }
             title="Italicize selected words (Ctrl/Cmd+I)"
             aria-label="Italicize selected words"
@@ -1545,22 +1725,73 @@ export function PaperStage({
           >
             <Italic className="h-3 w-3" />
           </button>
-          <span aria-hidden="true" className="h-3 w-px bg-[#393F3F]" />
-          <span className="hidden sm:inline whitespace-nowrap">
-            Enter: line break · ⌘/Ctrl+Enter: split
-          </span>
           <button
             type="button"
-            onMouseDown={(e) => {
-              // Keep the caret inside the active contentEditable before splitting
-              e.preventDefault();
-            }}
-            onClick={() => triggerSplitAtCaret(block.id, focusedEditElRef.current)}
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer bg-[#77817F] text-[#000000] hover:bg-[#5E6467] hover:text-[#F4F6F4]"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() =>
+              applyInlineStyleFromEditEl(
+                block.id,
+                focusedEditElRef.current,
+                'mono',
+                editSelItemIndex
+              )
+            }
+            title="Monospace selected words (Ctrl/Cmd+Shift+M)"
+            aria-label="Monospace selected words"
+            aria-pressed={editMonoActive}
+            className={`font-mono-tabular inline-flex h-4 w-4 items-center justify-center rounded text-[10px] font-medium leading-none transition-colors cursor-pointer ${
+              editMonoActive
+                ? 'bg-[#77817F] text-[#000000]'
+                : 'text-[#d6dad6] hover:bg-[#393F3F]'
+            }`}
           >
-            <Scissors className="h-2.5 w-2.5" />
-            <span>Split at cursor</span>
+            M
           </button>
+          {isSplittableEditBlock && (
+            <>
+              <span aria-hidden="true" className="mx-0.5 h-3 w-px bg-[#393F3F]" />
+              <span className="hidden lg:inline whitespace-nowrap pr-0.5">
+                Enter: break · ⌘/Ctrl+Enter: split
+              </span>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  // Keep the caret inside the active contentEditable before splitting
+                  e.preventDefault();
+                }}
+                onClick={() =>
+                  activeColumnGroup
+                    ? onUnstackColumns(activeColumnGroup)
+                    : triggerColumnSplitAtCaret(block.id, focusedEditElRef.current)
+                }
+                title={
+                  activeColumnGroup
+                    ? 'Stack these two columns into full-width boxes'
+                    : 'Split into two side-by-side columns at cursor'
+                }
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                  activeColumnGroup
+                    ? 'bg-[#393F3F] text-[#d6dad6] hover:bg-[#5E6467]'
+                    : 'border border-[#393F3F] text-[#d6dad6] hover:bg-[#393F3F]'
+                }`}
+              >
+                <Columns2 className="h-2.5 w-2.5" />
+                <span>{activeColumnGroup ? 'Stack' : '2 Col'}</span>
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  // Keep the caret inside the active contentEditable before splitting
+                  e.preventDefault();
+                }}
+                onClick={() => triggerSplitAtCaret(block.id, focusedEditElRef.current)}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer bg-[#77817F] text-[#000000] hover:bg-[#5E6467] hover:text-[#F4F6F4]"
+              >
+                <Scissors className="h-2.5 w-2.5" />
+                <span>Split</span>
+              </button>
+            </>
+          )}
         </div>
       ) : null;
 
@@ -1614,7 +1845,9 @@ export function PaperStage({
               noteNumberById,
               currentEffectiveBold,
               currentEffectiveItalic,
-              600
+              600,
+              currentEffectiveMono,
+              fallbackNonMonoFontCss
             )}
           </Tag>
         </div>
@@ -1662,7 +1895,10 @@ export function PaperStage({
               blockStyles,
               noteNumberById,
               currentEffectiveBold,
-              currentEffectiveItalic
+              currentEffectiveItalic,
+              700,
+              currentEffectiveMono,
+              fallbackNonMonoFontCss
             )}
           </p>
         </div>
@@ -1717,7 +1953,10 @@ export function PaperStage({
                 blockStyles,
                 noteNumberById,
                 currentEffectiveBold,
-                currentEffectiveItalic
+                currentEffectiveItalic,
+                700,
+                currentEffectiveMono,
+                fallbackNonMonoFontCss
               )}
             </p>
             {(block.attribution || toolMode === 'edit') && (
@@ -1803,7 +2042,10 @@ export function PaperStage({
                     itemStyles,
                     noteNumberById,
                     currentEffectiveBold,
-                    currentEffectiveItalic
+                    currentEffectiveItalic,
+                    700,
+                    currentEffectiveMono,
+                    fallbackNonMonoFontCss
                   )}
                 </span>
               </li>
@@ -1852,7 +2094,10 @@ export function PaperStage({
                   itemStyles,
                   noteNumberById,
                   currentEffectiveBold,
-                  currentEffectiveItalic
+                  currentEffectiveItalic,
+                  700,
+                  currentEffectiveMono,
+                  fallbackNonMonoFontCss
                 )}
               </li>
             );
@@ -2056,7 +2301,7 @@ export function PaperStage({
                   : 'mode-highlight'
           }`}
         >
-          {/* Floating Inline Bold / Italic Selection Popover (Format mode) */}
+          {/* Floating Inline Bold / Italic / Mono Selection Popover (Format mode) */}
           {pendingStyle && toolMode === 'format' && (() => {
             const key =
               pendingStyle.itemIndex !== undefined
@@ -2077,9 +2322,31 @@ export function PaperStage({
               'italic',
               pendingStyle.baseItalic
             );
+            const isMonoActive = isRangeFullyStyled(
+              marks,
+              pendingStyle.start,
+              pendingStyle.end,
+              'mono',
+              pendingStyle.baseMono
+            );
             const hasOverride = marks.some(
               (m) => m.end > pendingStyle.start && m.start < pendingStyle.end
             );
+            const triggerFormatToggle = (prop: InlineStyleProp) => {
+              pendingFormatSelectionRef.current = {
+                blockId: pendingStyle.blockId,
+                itemIndex: pendingStyle.itemIndex,
+                start: pendingStyle.start,
+                end: pendingStyle.end,
+              };
+              onToggleInlineStyle(
+                pendingStyle.blockId,
+                pendingStyle.start,
+                pendingStyle.end,
+                prop,
+                pendingStyle.itemIndex
+              );
+            };
             const btnClass = (active: boolean) =>
               `inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                 active
@@ -2102,15 +2369,7 @@ export function PaperStage({
               >
                 <button
                   type="button"
-                  onClick={() =>
-                    onToggleInlineStyle(
-                      pendingStyle.blockId,
-                      pendingStyle.start,
-                      pendingStyle.end,
-                      'bold',
-                      pendingStyle.itemIndex
-                    )
-                  }
+                  onClick={() => triggerFormatToggle('bold')}
                   title={isBoldActive ? 'Unbold selection' : 'Bold selection'}
                   aria-label="Bold selected text"
                   aria-pressed={isBoldActive}
@@ -2121,15 +2380,7 @@ export function PaperStage({
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    onToggleInlineStyle(
-                      pendingStyle.blockId,
-                      pendingStyle.start,
-                      pendingStyle.end,
-                      'italic',
-                      pendingStyle.itemIndex
-                    )
-                  }
+                  onClick={() => triggerFormatToggle('italic')}
                   title={isItalicActive ? 'Remove italic from selection' : 'Italicize selection'}
                   aria-label="Italicize selected text"
                   aria-pressed={isItalicActive}
@@ -2137,6 +2388,21 @@ export function PaperStage({
                 >
                   <Italic className="h-3.5 w-3.5" />
                   <span>Italic</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => triggerFormatToggle('mono')}
+                  title={
+                    isMonoActive
+                      ? 'Remove monospace from selection'
+                      : 'Monospace selection (Ctrl/Cmd+Shift+M)'
+                  }
+                  aria-label="Monospace selected text"
+                  aria-pressed={isMonoActive}
+                  className={btnClass(isMonoActive)}
+                >
+                  <span className="font-mono-tabular text-[11px] font-semibold leading-none">M</span>
+                  <span>Mono</span>
                 </button>
                 {hasOverride && (
                   <>
@@ -2400,9 +2666,36 @@ export function PaperStage({
                 </header>
               )}
 
-              {/* Body Blocks */}
+              {/* Body Blocks (grouping consecutive columnGroup pairs side-by-side) */}
               {visibleBlocks.length > 0 ? (
-                <div>{visibleBlocks.map(renderBlock)}</div>
+                <div>
+                  {(() => {
+                    const nodes: ReactNode[] = [];
+                    let i = 0;
+                    while (i < visibleBlocks.length) {
+                      const current = visibleBlocks[i];
+                      const next = visibleBlocks[i + 1];
+                      const cg = 'columnGroup' in current ? current.columnGroup : undefined;
+                      const nextCg = next && 'columnGroup' in next ? next.columnGroup : undefined;
+                      if (cg && nextCg && cg === nextCg) {
+                        nodes.push(
+                          <div
+                            key={`col-${cg}`}
+                            className="print-two-col-grid my-2 grid grid-cols-1 items-start gap-x-8 gap-y-2 md:grid-cols-2"
+                          >
+                            {renderBlock(current)}
+                            {renderBlock(next)}
+                          </div>
+                        );
+                        i += 2;
+                      } else {
+                        nodes.push(renderBlock(current));
+                        i += 1;
+                      }
+                    }
+                    return nodes;
+                  })()}
+                </div>
               ) : (
                 <div
                   className="py-12 text-center font-sans-ui text-sm"

@@ -238,9 +238,9 @@ export function ControlSidebar({
 
         <p className="mt-2.5 text-xs leading-relaxed" style={{ color: 'var(--muted-foreground)' }}>
           {toolMode === 'delete' && 'Click any paragraph, heading, image, or table on the page to remove it.'}
-          {toolMode === 'edit' && 'Click any text to edit inline. Press Enter for line breaks or Ctrl/Cmd+Enter (or Split at cursor) to split into a new text box.'}
+          {toolMode === 'edit' && 'Click any text to edit inline. Select words to toggle Bold, Italic, or Mono live. Press Enter for line breaks, Ctrl/Cmd+Enter to split into a new box, or 2 Col to split side by side.'}
           {toolMode === 'highlight' && 'Select text inside a paragraph, quote, or list item to highlight and add a note.'}
-          {toolMode === 'format' && 'Hover a block for whole-block serif/sans/mono, bold/italic, headings, quotes, or line separators. Drag across any word or phrase to bold or italicize just that selection, drag the left grip to reorder, or check multiple blocks to list them together.'}
+          {toolMode === 'format' && 'Hover a block for serif/sans/mono, bold/italic, headings, quotes, 2-column split, or line separators. Drag across any word or phrase to toggle bold, italic, or mono on just that selection, drag the left grip to reorder, or check multiple blocks to list them together.'}
         </p>
 
         <button

@@ -16,6 +16,7 @@ const SHORTCUT_ITEMS = [
   { keys: 'Enter (in Edit mode)', action: 'Insert line break without collapsing' },
   { keys: 'Ctrl / Cmd + Enter', action: 'Split text box at cursor (in Edit mode)' },
   { keys: 'Ctrl / Cmd + B / I', action: 'Bold or italicize selected words (Edit/Format)' },
+  { keys: 'Ctrl / Cmd + Shift + M', action: 'Monospace selected words (Edit/Format)' },
   { keys: 'Ctrl / Cmd + Z', action: 'Undo last change' },
   { keys: 'Ctrl / Cmd + Shift + Z', action: 'Redo change' },
   { keys: 'Ctrl / Cmd + P', action: 'Open Print / Save as PDF dialog' },

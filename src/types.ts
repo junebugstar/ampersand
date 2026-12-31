@@ -50,6 +50,7 @@ export interface TextStyleMark {
   quote: string;
   bold?: boolean;
   italic?: boolean;
+  mono?: boolean;
 }
 
 export interface DocumentMetadata {
@@ -80,6 +81,7 @@ export interface HeadingBlock {
   bold?: boolean;
   italic?: boolean;
   align?: TextAlignment;
+  columnGroup?: string;
   hidden?: boolean;
 }
 
@@ -91,6 +93,7 @@ export interface ParagraphBlock {
   bold?: boolean;
   italic?: boolean;
   align?: TextAlignment;
+  columnGroup?: string;
   hidden?: boolean;
 }
 
@@ -103,6 +106,7 @@ export interface BlockquoteBlock {
   bold?: boolean;
   italic?: boolean;
   align?: TextAlignment;
+  columnGroup?: string;
   hidden?: boolean;
 }
 
@@ -119,6 +123,7 @@ export interface ListBlock {
   quoteStyle?: boolean;
   bulletStyle?: ListBulletStyle;
   bulletCode?: string;
+  columnGroup?: string;
   hidden?: boolean;
 }
 
