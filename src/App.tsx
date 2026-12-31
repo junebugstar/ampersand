@@ -150,6 +150,8 @@ function remapTargetRanges<T extends { blockId: string; itemIndex?: number; star
 
 export default function App() {
   const [doc, setDoc] = useState<DocumentRecord | null>(null);
+  const docRef = useRef<DocumentRecord | null>(null);
+  docRef.current = doc;
   const [past, setPast] = useState<HistorySnapshot[]>([]);
   const [future, setFuture] = useState<HistorySnapshot[]>([]);
   const [settings, setSettings] = useState<StyleSettings>(() => loadStyleSettings());
@@ -192,6 +194,7 @@ export default function App() {
 
   const openDocument = useCallback(
     (nextDoc: DocumentRecord, notice?: string) => {
+      docRef.current = nextDoc;
       setDoc(nextDoc);
       setPast([]);
       setFuture([]);
@@ -205,60 +208,66 @@ export default function App() {
 
   const mutateDoc = useCallback(
     (updater: (current: DocumentRecord) => DocumentRecord, recordHistory = true) => {
-      setDoc((current) => {
-        if (!current) return current;
-        if (recordHistory) {
-          const snap = makeSnapshot(current);
-          setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), snap]);
-          setFuture([]);
-        }
-        const updated: DocumentRecord = {
-          ...updater(current),
-          updatedAt: Date.now(),
-        };
-        persistDocSnapshot(updated);
-        return updated;
-      });
+      const current = docRef.current;
+      if (!current) return;
+      const nextRaw = updater(current);
+      if (nextRaw === current) return;
+      if (recordHistory) {
+        const snap = makeSnapshot(current);
+        setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), snap]);
+        setFuture([]);
+      }
+      const updated: DocumentRecord = {
+        ...nextRaw,
+        updatedAt: Date.now(),
+      };
+      docRef.current = updated;
+      setDoc(updated);
+      persistDocSnapshot(updated);
     },
     [persistDocSnapshot]
   );
 
   const handleUndo = useCallback(() => {
-    if (!doc || past.length === 0) return;
+    const current = docRef.current;
+    if (!current || past.length === 0) return;
     const previous = past[past.length - 1];
-    const currentSnap = makeSnapshot(doc);
+    const currentSnap = makeSnapshot(current);
     setPast((prev) => prev.slice(0, -1));
     setFuture((prev) => [currentSnap, ...prev.slice(0, MAX_HISTORY - 1)]);
     const restored: DocumentRecord = {
-      ...doc,
+      ...current,
       metadata: previous.metadata,
       blocks: previous.blocks,
       highlights: previous.highlights,
       textStyles: previous.textStyles ?? [],
       updatedAt: Date.now(),
     };
+    docRef.current = restored;
     setDoc(restored);
     persistDocSnapshot(restored);
     setToast(null);
-  }, [doc, past, persistDocSnapshot]);
+  }, [past, persistDocSnapshot]);
 
   const handleRedo = useCallback(() => {
-    if (!doc || future.length === 0) return;
+    const current = docRef.current;
+    if (!current || future.length === 0) return;
     const nextSnap = future[0];
-    const currentSnap = makeSnapshot(doc);
+    const currentSnap = makeSnapshot(current);
     setFuture((prev) => prev.slice(1));
     setPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), currentSnap]);
     const restored: DocumentRecord = {
-      ...doc,
+      ...current,
       metadata: nextSnap.metadata,
       blocks: nextSnap.blocks,
       highlights: nextSnap.highlights,
       textStyles: nextSnap.textStyles ?? [],
       updatedAt: Date.now(),
     };
+    docRef.current = restored;
     setDoc(restored);
     persistDocSnapshot(restored);
-  }, [doc, future, persistDocSnapshot]);
+  }, [future, persistDocSnapshot]);
 
   const handleRestoreAll = useCallback(() => {
     mutateDoc((current) => ({

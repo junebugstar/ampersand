@@ -16,6 +16,11 @@ import '@fontsource/dm-mono/400-italic.css';
 import '@fontsource/dm-mono/500.css';
 import '@fontsource/dm-mono/500-italic.css';
 import App from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+);
