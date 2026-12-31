@@ -22,6 +22,11 @@ import {
   saveRecentDoc,
   saveStyleSettings,
 } from './lib/storage.ts';
+import {
+  applyInlineStyleToRange,
+  clearInlineStyleInRange,
+  isRangeFullyStyled,
+} from './lib/textRuns.ts';
 import type {
   ContentBlock,
   DocumentMetadata,
@@ -34,6 +39,7 @@ import type {
   StyleSettings,
   TextAlignment,
   TextHighlight,
+  TextStyleMark,
   ToolMode,
 } from './types.ts';
 
@@ -49,6 +55,7 @@ function makeSnapshot(doc: DocumentRecord): HistorySnapshot {
     metadata: structuredClone(doc.metadata),
     blocks: structuredClone(doc.blocks),
     highlights: structuredClone(doc.highlights),
+    textStyles: structuredClone(doc.textStyles ?? []),
   };
 }
 
@@ -139,6 +146,7 @@ export default function App() {
       metadata: previous.metadata,
       blocks: previous.blocks,
       highlights: previous.highlights,
+      textStyles: previous.textStyles ?? [],
       updatedAt: Date.now(),
     };
     setDoc(restored);
@@ -157,6 +165,7 @@ export default function App() {
       metadata: nextSnap.metadata,
       blocks: nextSnap.blocks,
       highlights: nextSnap.highlights,
+      textStyles: nextSnap.textStyles ?? [],
       updatedAt: Date.now(),
     };
     setDoc(restored);
@@ -452,7 +461,20 @@ export default function App() {
           })
           .filter((h): h is TextHighlight => h !== null);
 
-        return { ...current, blocks, highlights };
+        const textStyles = (current.textStyles ?? [])
+          .map((m) => {
+            if (m.blockId !== blockId || m.itemIndex !== itemIndex) return m;
+            const exactSlice = nextText.slice(m.start, m.end);
+            if (exactSlice === m.quote) return m;
+            const relocated = nextText.indexOf(m.quote);
+            if (relocated >= 0) {
+              return { ...m, start: relocated, end: relocated + m.quote.length };
+            }
+            return null;
+          })
+          .filter((m): m is TextStyleMark => m !== null);
+
+        return { ...current, blocks, highlights, textStyles };
       });
     },
     [mutateDoc]
@@ -657,6 +679,153 @@ export default function App() {
     [mutateDoc]
   );
 
+  const handleToggleBlockBold = useCallback(
+    (blockId: string) => {
+      mutateDoc((current) => ({
+        ...current,
+        blocks: current.blocks.map((b): ContentBlock => {
+          if (b.id !== blockId) return b;
+          if (
+            b.type === 'heading' ||
+            b.type === 'paragraph' ||
+            b.type === 'blockquote' ||
+            b.type === 'list' ||
+            b.type === 'table'
+          ) {
+            const currentBold = b.bold ?? (b.type === 'heading');
+            return { ...b, bold: !currentBold };
+          }
+          return b;
+        }),
+      }));
+    },
+    [mutateDoc]
+  );
+
+  const handleToggleBlockItalic = useCallback(
+    (blockId: string) => {
+      mutateDoc((current) => ({
+        ...current,
+        blocks: current.blocks.map((b): ContentBlock => {
+          if (b.id !== blockId) return b;
+          if (
+            b.type === 'heading' ||
+            b.type === 'paragraph' ||
+            b.type === 'blockquote' ||
+            b.type === 'list' ||
+            b.type === 'table'
+          ) {
+            const currentItalic = b.italic ?? (b.type === 'blockquote');
+            return { ...b, italic: !currentItalic };
+          }
+          return b;
+        }),
+      }));
+    },
+    [mutateDoc]
+  );
+
+  const handleToggleInlineStyle = useCallback(
+    (
+      blockId: string,
+      start: number,
+      end: number,
+      prop: 'bold' | 'italic',
+      itemIndex?: number,
+      liveText?: string
+    ) => {
+      mutateDoc((current) => {
+        let nextBlocks = current.blocks;
+        const target = current.blocks.find((b) => b.id === blockId);
+        if (!target) return current;
+        if (
+          target.type !== 'heading' &&
+          target.type !== 'paragraph' &&
+          target.type !== 'blockquote' &&
+          target.type !== 'list'
+        ) {
+          return current;
+        }
+
+        let text = '';
+        if (target.type === 'list') {
+          if (itemIndex === undefined || !target.items[itemIndex]) return current;
+          text = liveText !== undefined ? liveText : target.items[itemIndex];
+          if (liveText !== undefined && liveText !== target.items[itemIndex]) {
+            nextBlocks = current.blocks.map((b) => {
+              if (b.id !== blockId || b.type !== 'list') return b;
+              const items = [...b.items];
+              items[itemIndex] = liveText;
+              return { ...b, items };
+            });
+          }
+        } else {
+          text = liveText !== undefined ? liveText : target.text;
+          if (liveText !== undefined && liveText !== target.text) {
+            nextBlocks = current.blocks.map((b) =>
+              b.id === blockId &&
+              (b.type === 'heading' || b.type === 'paragraph' || b.type === 'blockquote')
+                ? { ...b, text: liveText }
+                : b
+            );
+          }
+        }
+
+        const baseBold = target.bold ?? target.type === 'heading';
+        const baseItalic = target.italic ?? target.type === 'blockquote';
+        const baseVal = prop === 'bold' ? baseBold : baseItalic;
+        const existingMarks = current.textStyles ?? [];
+        const sameMarks = existingMarks.filter(
+          (m) => m.blockId === blockId && m.itemIndex === itemIndex
+        );
+        const alreadyAll = isRangeFullyStyled(sameMarks, start, end, prop, baseVal);
+        const nextStyles = applyInlineStyleToRange(
+          existingMarks,
+          blockId,
+          itemIndex,
+          text,
+          start,
+          end,
+          prop,
+          !alreadyAll,
+          baseBold,
+          baseItalic
+        );
+
+        return { ...current, blocks: nextBlocks, textStyles: nextStyles };
+      });
+    },
+    [mutateDoc]
+  );
+
+  const handleClearInlineStyle = useCallback(
+    (blockId: string, start: number, end: number, itemIndex?: number) => {
+      mutateDoc((current) => {
+        const target = current.blocks.find((b) => b.id === blockId);
+        if (!target) return current;
+        const text =
+          target.type === 'list'
+            ? itemIndex !== undefined
+              ? target.items[itemIndex] ?? ''
+              : ''
+            : target.type === 'heading' || target.type === 'paragraph' || target.type === 'blockquote'
+              ? target.text
+              : '';
+        const nextStyles = clearInlineStyleInRange(
+          current.textStyles ?? [],
+          blockId,
+          itemIndex,
+          text,
+          start,
+          end
+        );
+        return { ...current, textStyles: nextStyles };
+      });
+      showToast('Inline formatting cleared.', true);
+    },
+    [mutateDoc, showToast]
+  );
+
   const handleToggleBlockQuote = useCallback(
     (blockId: string) => {
       mutateDoc((current) => ({
@@ -669,6 +838,9 @@ export default function App() {
               type: 'blockquote',
               text: b.text,
               font: b.font,
+              bold: b.bold,
+              italic: b.italic,
+              align: b.align,
               hidden: b.hidden,
             };
           }
@@ -678,6 +850,9 @@ export default function App() {
               type: 'paragraph',
               text: b.text,
               font: b.font,
+              bold: b.bold,
+              italic: b.italic,
+              align: b.align,
               hidden: b.hidden,
             };
           }
@@ -688,6 +863,75 @@ export default function App() {
         }),
       }));
       showToast('Quote style updated.', true);
+    },
+    [mutateDoc, showToast]
+  );
+
+  const handleSetBlockHeading = useCallback(
+    (blockId: string, level: 2 | 3 | null) => {
+      mutateDoc((current) => ({
+        ...current,
+        blocks: current.blocks.map((b): ContentBlock => {
+          if (b.id !== blockId) return b;
+          if (level === null) {
+            if (b.type === 'heading') {
+              return {
+                id: b.id,
+                type: 'paragraph',
+                text: b.text,
+                font: b.font,
+                italic: b.italic,
+                align: b.align,
+                hidden: b.hidden,
+              };
+            }
+            return b;
+          }
+          if (b.type === 'paragraph' || b.type === 'blockquote' || b.type === 'heading') {
+            return {
+              id: b.id,
+              type: 'heading',
+              level,
+              text: b.text,
+              font: b.font,
+              italic: b.type === 'heading' ? b.italic : undefined,
+              align: b.align,
+              hidden: b.hidden,
+            };
+          }
+          return b;
+        }),
+      }));
+      showToast(
+        level === 2
+          ? 'Formatted as heading.'
+          : level === 3
+            ? 'Formatted as subheading.'
+            : 'Converted back to body text.',
+        true
+      );
+    },
+    [mutateDoc, showToast]
+  );
+
+  const handleReorderBlock = useCallback(
+    (draggedId: string, targetId: string, position: 'before' | 'after') => {
+      if (!draggedId || !targetId || draggedId === targetId) return;
+      mutateDoc((current) => {
+        const fromIdx = current.blocks.findIndex((b) => b.id === draggedId);
+        const targetIdx = current.blocks.findIndex((b) => b.id === targetId);
+        if (fromIdx === -1 || targetIdx === -1 || fromIdx === targetIdx) return current;
+
+        const nextBlocks = [...current.blocks];
+        const [item] = nextBlocks.splice(fromIdx, 1);
+        const adjustedTargetIdx = nextBlocks.findIndex((b) => b.id === targetId);
+        if (adjustedTargetIdx === -1) return current;
+        const insertAt = position === 'before' ? adjustedTargetIdx : adjustedTargetIdx + 1;
+        if (insertAt === fromIdx) return current;
+        nextBlocks.splice(insertAt, 0, item);
+        return { ...current, blocks: nextBlocks };
+      });
+      showToast('Section moved.', true);
     },
     [mutateDoc, showToast]
   );
@@ -709,6 +953,7 @@ export default function App() {
         if (format === 'none') {
           const nextBlocks: ContentBlock[] = [];
           let nextHighlights = [...current.highlights];
+          let nextStyles = [...(current.textStyles ?? [])];
 
           for (const b of current.blocks) {
             if (!selectedSet.has(b.id) || b.hidden || b.type !== 'list') {
@@ -724,6 +969,8 @@ export default function App() {
               type: 'paragraph',
               text,
               font: b.font,
+              bold: b.bold,
+              italic: b.italic,
               align: b.align,
               hidden: b.hidden,
             }));
@@ -734,9 +981,15 @@ export default function App() {
               const targetBlock = created[itemIdx] ?? created[0];
               return { ...hl, blockId: targetBlock.id, itemIndex: undefined };
             });
+            nextStyles = nextStyles.map((m) => {
+              if (m.blockId !== b.id) return m;
+              const itemIdx = m.itemIndex ?? 0;
+              const targetBlock = created[itemIdx] ?? created[0];
+              return { ...m, blockId: targetBlock.id, itemIndex: undefined };
+            });
           }
 
-          return { ...current, blocks: nextBlocks, highlights: nextHighlights };
+          return { ...current, blocks: nextBlocks, highlights: nextHighlights, textStyles: nextStyles };
         }
 
         const ordered = format === 'numbered';
@@ -810,6 +1063,7 @@ export default function App() {
 
         const nextBlocks: ContentBlock[] = [];
         let nextHighlights = [...current.highlights];
+        let nextStyles = [...(current.textStyles ?? [])];
 
         for (const b of current.blocks) {
           if (absorbedIds.has(b.id) || deferredHiddenIds.has(b.id)) continue;
@@ -847,6 +1101,8 @@ export default function App() {
             start: ordered && run.startNumber > 1 ? run.startNumber : undefined,
             items: mergedItems,
             font: first.font,
+            bold: first.bold,
+            italic: first.italic,
             align: first.align,
             quoteStyle: allQuoted ? true : undefined,
             bulletStyle: !ordered && first.type === 'list' ? first.bulletStyle : undefined,
@@ -870,9 +1126,22 @@ export default function App() {
               };
             })
             .filter((h): h is TextHighlight => h !== null);
+
+          nextStyles = nextStyles
+            .map((m) => {
+              const info = hlRemap.get(m.blockId);
+              if (!info) return m;
+              if (m.itemIndex === undefined && info.itemCount > 1) return null;
+              return {
+                ...m,
+                blockId: first.id,
+                itemIndex: info.baseIndex + (m.itemIndex ?? 0),
+              };
+            })
+            .filter((m): m is TextStyleMark => m !== null);
         }
 
-        return { ...current, blocks: nextBlocks, highlights: nextHighlights };
+        return { ...current, blocks: nextBlocks, highlights: nextHighlights, textStyles: nextStyles };
       });
 
       const count = blockIds.length;
@@ -988,6 +1257,8 @@ export default function App() {
               text,
               attribution: pIdx === parts.length - 1 ? target.attribution : undefined,
               font: target.font,
+              bold: target.bold,
+              italic: target.italic,
               align: target.align,
               hidden: target.hidden,
             };
@@ -1001,6 +1272,8 @@ export default function App() {
               type: 'paragraph',
               text,
               font: target.font,
+              bold: target.bold,
+              italic: target.italic,
               align: target.align,
               hidden: target.hidden,
             };
@@ -1010,6 +1283,8 @@ export default function App() {
             type: 'paragraph',
             text,
             font: target.font,
+            bold: target.bold,
+            italic: target.italic,
             align: target.align,
             hidden: target.hidden,
           };
@@ -1050,7 +1325,47 @@ export default function App() {
           })
           .filter((h): h is TextHighlight => h !== null);
 
-        return { ...current, blocks: nextBlocks, highlights: nextHighlights };
+        const nextStyles: TextStyleMark[] = [];
+        for (const m of current.textStyles ?? []) {
+          if (m.blockId !== target.id || m.itemIndex !== undefined) {
+            nextStyles.push(m);
+            continue;
+          }
+          if (exactRanges) {
+            for (let i = 0; i < exactRanges.length; i++) {
+              const r = exactRanges[i];
+              const overlapStart = Math.max(m.start, r.start);
+              const overlapEnd = Math.min(m.end, r.end);
+              if (overlapEnd > overlapStart) {
+                const s = overlapStart - r.start;
+                const e = overlapEnd - r.start;
+                nextStyles.push({
+                  ...m,
+                  id: i === 0 ? m.id : makeId('ts', i),
+                  blockId: created[i].id,
+                  start: s,
+                  end: e,
+                  quote: parts[i].slice(s, e),
+                });
+              }
+            }
+          } else {
+            for (let i = 0; i < parts.length; i++) {
+              const found = parts[i].indexOf(m.quote);
+              if (found >= 0) {
+                nextStyles.push({
+                  ...m,
+                  blockId: created[i].id,
+                  start: found,
+                  end: found + m.quote.length,
+                });
+                break;
+              }
+            }
+          }
+        }
+
+        return { ...current, blocks: nextBlocks, highlights: nextHighlights, textStyles: nextStyles };
       });
       showToast('Split into separate text boxes.', true);
     },
@@ -1202,9 +1517,15 @@ export default function App() {
             onSelectColor={setActiveHighlightColor}
             onDeleteHighlight={handleDeleteHighlight}
             onSetBlockFont={handleSetBlockFont}
+            onToggleBlockBold={handleToggleBlockBold}
+            onToggleBlockItalic={handleToggleBlockItalic}
+            onToggleInlineStyle={handleToggleInlineStyle}
+            onClearInlineStyle={handleClearInlineStyle}
             onSetBlockAlign={handleSetBlockAlign}
             onSetImageCaptionAlign={handleSetImageCaptionAlign}
             onToggleBlockQuote={handleToggleBlockQuote}
+            onSetBlockHeading={handleSetBlockHeading}
+            onReorderBlock={handleReorderBlock}
             onSetBlockListFormat={handleSetBlockListFormat}
             onBatchListFormat={handleBatchListFormat}
             onSplitBlock={handleSplitBlock}

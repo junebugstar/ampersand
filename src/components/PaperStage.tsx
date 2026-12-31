@@ -2,8 +2,11 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  Bold,
   Check,
+  GripVertical,
   ImageOff,
+  Italic,
   List,
   ListOrdered,
   Minus,
@@ -14,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { buildStyledRuns, isRangeFullyStyled } from '../lib/textRuns.ts';
 import { normalizeUnicodeHex, resolveUnicodeBullet } from '../lib/unicode.ts';
 import { HIGHLIGHT_SWATCHES } from '../types.ts';
 import type {
@@ -25,6 +29,7 @@ import type {
   StyleSettings,
   TextAlignment,
   TextHighlight,
+  TextStyleMark,
   ToolMode,
 } from '../types.ts';
 
@@ -52,9 +57,27 @@ interface PaperStageProps {
   onSelectColor: (color: HighlightColor) => void;
   onDeleteHighlight: (id: string) => void;
   onSetBlockFont: (blockId: string, font: FontChoice | undefined) => void;
+  onToggleBlockBold: (blockId: string) => void;
+  onToggleBlockItalic: (blockId: string) => void;
+  onToggleInlineStyle: (
+    blockId: string,
+    start: number,
+    end: number,
+    prop: 'bold' | 'italic',
+    itemIndex?: number,
+    liveText?: string
+  ) => void;
+  onClearInlineStyle: (
+    blockId: string,
+    start: number,
+    end: number,
+    itemIndex?: number
+  ) => void;
   onSetBlockAlign: (blockId: string, align: TextAlignment | undefined) => void;
   onSetImageCaptionAlign: (blockId: string, align: TextAlignment | undefined) => void;
   onToggleBlockQuote: (blockId: string) => void;
+  onSetBlockHeading: (blockId: string, level: 2 | 3 | null) => void;
+  onReorderBlock: (draggedId: string, targetId: string, position: 'before' | 'after') => void;
   onSetBlockListFormat: (blockId: string, format: 'none' | 'bullet' | 'numbered') => void;
   onBatchListFormat: (blockIds: string[], format: 'none' | 'bullet' | 'numbered') => void;
   onSplitBlock: (blockId: string, splitOffset?: number, liveText?: string) => void;
@@ -74,6 +97,19 @@ interface PendingSelection {
   quote: string;
   top: number;
   left: number;
+}
+
+interface InlineStyleSelection {
+  blockId: string;
+  itemIndex?: number;
+  start: number;
+  end: number;
+  quote: string;
+  top: number;
+  left: number;
+  baseBold: boolean;
+  baseItalic: boolean;
+  boldWeight: 600 | 700;
 }
 
 function ImageWithFallback({
@@ -118,54 +154,69 @@ function ImageWithFallback({
   );
 }
 
-function renderHighlightedSegments(
+function renderStyledSegments(
   text: string,
   highlights: TextHighlight[],
-  noteNumberById: Map<string, number>
+  styleMarks: TextStyleMark[],
+  noteNumberById: Map<string, number>,
+  baseBold: boolean,
+  baseItalic: boolean,
+  boldWeight: 600 | 700 = 700
 ): ReactNode {
-  if (!highlights.length) return text;
+  const runs = buildStyledRuns(text, highlights, styleMarks, baseBold, baseItalic);
+  if (runs.length === 0) return text;
+  if (
+    runs.length === 1 &&
+    !runs[0].color &&
+    !runs[0].noteHlId &&
+    runs[0].bold === baseBold &&
+    runs[0].italic === baseItalic
+  ) {
+    return text;
+  }
 
-  const sorted = [...highlights]
-    .filter((h) => h.end > h.start && h.start >= 0 && h.end <= text.length)
-    .sort((a, b) => a.start - b.start);
+  return runs.map((run, idx) => {
+    const num = run.noteHlId ? noteNumberById.get(run.noteHlId) : undefined;
+    const styleDiffers = run.bold !== baseBold || run.italic !== baseItalic;
+    const inlineStyle: React.CSSProperties | undefined = styleDiffers
+      ? {
+          fontWeight: run.bold ? boldWeight : 400,
+          fontStyle: run.italic ? 'italic' : 'normal',
+        }
+      : undefined;
 
-  if (!sorted.length) return text;
-
-  const nodes: ReactNode[] = [];
-  let cursor = 0;
-
-  for (const hl of sorted) {
-    if (hl.start < cursor) continue; // skip overlapping fragment cleanly
-    if (hl.start > cursor) {
-      nodes.push(text.slice(cursor, hl.start));
+    if (run.color) {
+      const swatch = HIGHLIGHT_SWATCHES[run.color];
+      return (
+        <mark
+          key={`${run.hlId ?? 'hl'}-${idx}`}
+          data-hl-id={run.hlId}
+          className={`${swatch.className} rounded-[2px] px-[1px]`}
+          style={inlineStyle}
+        >
+          {run.text}
+          {num !== undefined && (
+            <sup
+              className="font-mono-tabular ml-0.5 text-[0.7em] font-medium"
+              style={{ color: '#000000', fontStyle: 'normal', fontWeight: 500 }}
+            >
+              {num}
+            </sup>
+          )}
+        </mark>
+      );
     }
-    const num = noteNumberById.get(hl.id);
-    const swatch = HIGHLIGHT_SWATCHES[hl.color];
-    nodes.push(
-      <mark
-        key={hl.id}
-        data-hl-id={hl.id}
-        className={`${swatch.className} rounded-[2px] px-[1px]`}
-      >
-        {text.slice(hl.start, hl.end)}
-        {num !== undefined && (
-          <sup
-            className="font-mono-tabular ml-0.5 text-[0.7em] font-medium"
-            style={{ color: '#000000' }}
-          >
-            {num}
-          </sup>
-        )}
-      </mark>
-    );
-    cursor = hl.end;
-  }
 
-  if (cursor < text.length) {
-    nodes.push(text.slice(cursor));
-  }
+    if (styleDiffers) {
+      return (
+        <span key={`run-${idx}`} style={inlineStyle}>
+          {run.text}
+        </span>
+      );
+    }
 
-  return nodes;
+    return run.text;
+  });
 }
 
 function normalizeEditableText(raw: string): string {
@@ -215,6 +266,55 @@ function computeSelectionOffsets(container: HTMLElement, range: Range): { start:
   }
 }
 
+function restoreSelectionOffsets(container: HTMLElement, start: number, end: number): void {
+  try {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    let node: Node | null;
+    let offset = 0;
+    let startNode: Node | null = null;
+    let startOffset = 0;
+    let endNode: Node | null = null;
+    let endOffset = 0;
+
+    while ((node = walker.nextNode())) {
+      const len = (node.textContent || '').length;
+      if (startNode === null && offset + len >= start) {
+        startNode = node;
+        startOffset = Math.max(0, start - offset);
+      }
+      if (endNode === null && offset + len >= end) {
+        endNode = node;
+        endOffset = Math.max(0, end - offset);
+        break;
+      }
+      offset += len;
+    }
+
+    const range = document.createRange();
+    if (startNode) {
+      range.setStart(startNode, startOffset);
+      if (endNode) {
+        range.setEnd(endNode, endOffset);
+      } else {
+        range.collapse(true);
+      }
+    } else {
+      range.selectNodeContents(container);
+      range.collapse(false);
+    }
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } catch {
+    // ignore DOM range errors gracefully
+  }
+}
+
+function makeEditKey(blockId: string, itemIndex?: number): string {
+  return `${blockId}:${itemIndex ?? 'main'}`;
+}
+
 export function PaperStage({
   doc,
   settings,
@@ -231,9 +331,15 @@ export function PaperStage({
   onSelectColor,
   onDeleteHighlight,
   onSetBlockFont,
+  onToggleBlockBold,
+  onToggleBlockItalic,
+  onToggleInlineStyle,
+  onClearInlineStyle,
   onSetBlockAlign,
   onSetImageCaptionAlign,
   onToggleBlockQuote,
+  onSetBlockHeading,
+  onReorderBlock,
   onSetBlockListFormat,
   onBatchListFormat,
   onSplitBlock,
@@ -242,25 +348,105 @@ export function PaperStage({
 }: PaperStageProps) {
   const sheetRef = useRef<HTMLElement | null>(null);
   const focusedEditElRef = useRef<HTMLElement | null>(null);
+  const pendingEditSelectionRef = useRef<{
+    editKey: string;
+    blockId: string;
+    itemIndex?: number;
+    start: number;
+    end: number;
+  } | null>(null);
+  const skipNextBlurCommitRef = useRef<string | null>(null);
   const [focusedEditBlockId, setFocusedEditBlockId] = useState<string | null>(null);
+  const [editRenderRevisions, setEditRenderRevisions] = useState<Record<string, number>>({});
+  const [activeEditSelection, setActiveEditSelection] = useState<{
+    blockId: string;
+    itemIndex?: number;
+    start: number;
+    end: number;
+  } | null>(null);
   const [pending, setPending] = useState<PendingSelection | null>(null);
+  const [pendingStyle, setPendingStyle] = useState<InlineStyleSelection | null>(null);
   const [draftNote, setDraftNote] = useState('');
   const [draftColor, setDraftColor] = useState<HighlightColor>(activeHighlightColor);
   const [activeFormatBlockId, setActiveFormatBlockId] = useState<string | null>(null);
   const [selectedFormatIds, setSelectedFormatIds] = useState<string[]>([]);
   const [lastSelectedFormatId, setLastSelectedFormatId] = useState<string | null>(null);
+  const [draggedBlockId, setDraggedBlockId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ blockId: string; position: 'before' | 'after' } | null>(null);
 
   useEffect(() => {
     if (toolMode !== 'format') {
       setActiveFormatBlockId(null);
       setSelectedFormatIds([]);
       setLastSelectedFormatId(null);
+      setDraggedBlockId(null);
+      setDropTarget(null);
+      setPendingStyle(null);
     }
     if (toolMode !== 'edit') {
       setFocusedEditBlockId(null);
+      setActiveEditSelection(null);
+      pendingEditSelectionRef.current = null;
+      skipNextBlurCommitRef.current = null;
       focusedEditElRef.current = null;
     }
   }, [toolMode]);
+
+  useEffect(() => {
+    if (toolMode !== 'edit' || !pendingEditSelectionRef.current) return;
+    const pendingSel = pendingEditSelectionRef.current;
+    pendingEditSelectionRef.current = null;
+    skipNextBlurCommitRef.current = null;
+    const el = sheetRef.current?.querySelector(
+      `[data-edit-key="${pendingSel.editKey}"]`
+    ) as HTMLElement | null;
+    if (!el) return;
+    focusedEditElRef.current = el;
+    setFocusedEditBlockId(pendingSel.blockId);
+    el.focus();
+    restoreSelectionOffsets(el, pendingSel.start, pendingSel.end);
+    setActiveEditSelection({
+      blockId: pendingSel.blockId,
+      itemIndex: pendingSel.itemIndex,
+      start: pendingSel.start,
+      end: pendingSel.end,
+    });
+  }, [doc.textStyles, editRenderRevisions, toolMode]);
+
+  useEffect(() => {
+    if (toolMode !== 'edit') return;
+    const onSelectionChange = () => {
+      const el = focusedEditElRef.current;
+      if (!el || !focusedEditBlockId) {
+        setActiveEditSelection(null);
+        return;
+      }
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setActiveEditSelection(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) {
+        setActiveEditSelection(null);
+        return;
+      }
+      const offsets = computeSelectionOffsets(el, range);
+      if (!offsets) {
+        setActiveEditSelection(null);
+        return;
+      }
+      const rawItem = el.getAttribute('data-hl-item');
+      setActiveEditSelection({
+        blockId: focusedEditBlockId,
+        itemIndex: rawItem !== null ? Number(rawItem) : undefined,
+        start: offsets.start,
+        end: offsets.end,
+      });
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, [focusedEditBlockId, toolMode]);
 
   useEffect(() => {
     setDraftColor(activeHighlightColor);
@@ -277,15 +463,35 @@ export function PaperStage({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPending(null);
+        setPendingStyle(null);
         setDraftNote('');
         setSelectedFormatIds([]);
         setLastSelectedFormatId(null);
         window.getSelection()?.removeAllRanges();
+        return;
+      }
+      if (
+        toolMode === 'format' &&
+        pendingStyle &&
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey
+      ) {
+        const key = e.key.toLowerCase();
+        if (key === 'b' || key === 'i') {
+          e.preventDefault();
+          onToggleInlineStyle(
+            pendingStyle.blockId,
+            pendingStyle.start,
+            pendingStyle.end,
+            key === 'b' ? 'bold' : 'italic',
+            pendingStyle.itemIndex
+          );
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [onToggleInlineStyle, pendingStyle, toolMode]);
 
   const visibleBlocks = useMemo(
     () => doc.blocks.filter((b) => !b.hidden),
@@ -365,31 +571,53 @@ export function PaperStage({
     return map;
   }, [visibleHighlights]);
 
+  const stylesByBlock = useMemo(() => {
+    const visibleBlockIds = new Set(visibleBlocks.map((b) => b.id));
+    const map = new Map<string, TextStyleMark[]>();
+    for (const m of doc.textStyles ?? []) {
+      if (!visibleBlockIds.has(m.blockId)) continue;
+      const key = m.itemIndex !== undefined ? `${m.blockId}:${m.itemIndex}` : m.blockId;
+      const arr = map.get(key) || [];
+      arr.push(m);
+      map.set(key, arr);
+    }
+    return map;
+  }, [doc.textStyles, visibleBlocks]);
+
   const handleMouseUp = () => {
-    if (toolMode !== 'highlight') return;
+    if (toolMode !== 'highlight' && toolMode !== 'format') return;
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+      if (toolMode === 'format') setPendingStyle(null);
       return;
     }
 
     const range = selection.getRangeAt(0);
     const quote = range.toString().trim();
-    if (!quote) return;
+    if (!quote) {
+      if (toolMode === 'format') setPendingStyle(null);
+      return;
+    }
 
     const anchorNode =
       range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
         ? (range.commonAncestorContainer as Element)
         : range.commonAncestorContainer.parentElement;
 
-    const targetEl = anchorNode?.closest('[data-highlightable="true"]') as HTMLElement | null;
-    if (!targetEl || !sheetRef.current) return;
+    const selector =
+      toolMode === 'highlight' ? '[data-highlightable="true"]' : '[data-styleable="true"]';
+    const targetEl = anchorNode?.closest(selector) as HTMLElement | null;
+    if (!targetEl || !sheetRef.current) {
+      if (toolMode === 'format') setPendingStyle(null);
+      return;
+    }
 
     const blockId = targetEl.getAttribute('data-hl-block');
     if (!blockId) return;
     const rawItemIdx = targetEl.getAttribute('data-hl-item');
     const itemIndex = rawItemIdx !== null ? Number(rawItemIdx) : undefined;
 
-    // Ensure both start and end belong inside the same highlightable element
+    // Ensure both start and end belong inside the same target element
     if (!targetEl.contains(range.startContainer) || !targetEl.contains(range.endContainer)) {
       return;
     }
@@ -405,6 +633,43 @@ export function PaperStage({
     const exactQuote = rawText.slice(clampedStart, clampedEnd);
     const rangeRect = range.getBoundingClientRect();
     const sheetRect = sheetRef.current.getBoundingClientRect();
+
+    if (toolMode === 'format') {
+      const targetBlock = doc.blocks.find((b) => b.id === blockId);
+      if (
+        !targetBlock ||
+        (targetBlock.type !== 'heading' &&
+          targetBlock.type !== 'paragraph' &&
+          targetBlock.type !== 'blockquote' &&
+          targetBlock.type !== 'list')
+      ) {
+        return;
+      }
+      const baseBold = targetBlock.bold ?? targetBlock.type === 'heading';
+      const baseItalic = targetBlock.italic ?? targetBlock.type === 'blockquote';
+      const relTop = rangeRect.top - sheetRect.top;
+      const top =
+        relTop > 46
+          ? relTop - 40
+          : Math.max(12, rangeRect.bottom - sheetRect.top + 8);
+      setActiveFormatBlockId(null);
+      setPendingStyle({
+        blockId,
+        itemIndex,
+        start: clampedStart,
+        end: clampedEnd,
+        quote: exactQuote,
+        top,
+        left: Math.min(
+          Math.max(12, rangeRect.left - sheetRect.left),
+          Math.max(12, sheetRect.width - 180)
+        ),
+        baseBold,
+        baseItalic,
+        boldWeight: targetBlock.type === 'heading' ? 600 : 700,
+      });
+      return;
+    }
 
     setDraftColor(activeHighlightColor);
     setDraftNote('');
@@ -461,7 +726,12 @@ export function PaperStage({
   const showFootnotes = settings.notesPlacement === 'footnotes' && notesWithText.length > 0;
 
   const styleVars = {
-    '--doc-font-family': settings.fontFamily === 'serif' ? 'var(--font-serif)' : 'var(--font-sans)',
+    '--doc-font-family':
+      settings.fontFamily === 'serif'
+        ? 'var(--font-serif)'
+        : settings.fontFamily === 'mono'
+          ? 'var(--font-mono)'
+          : 'var(--font-sans)',
     '--doc-font-size': `${settings.fontSizePx}px`,
     '--doc-line-height': lineHeightMap[settings.lineHeight],
     '--doc-max-width': showMarginNotes ? '1040px' : widthMap[settings.pageWidth],
@@ -493,16 +763,58 @@ export function PaperStage({
     el.blur();
   };
 
+  const applyInlineStyleFromEditEl = (
+    blockId: string,
+    el: HTMLElement | null,
+    prop: 'bold' | 'italic',
+    itemIndex?: number
+  ) => {
+    if (!el) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return;
+    const offsets = computeSelectionOffsets(el, range);
+    if (!offsets) return;
+    const liveText = normalizeEditableText(el.textContent || '');
+    const end = Math.min(liveText.length, offsets.end);
+    const start = Math.max(0, Math.min(offsets.start, end));
+    if (end <= start) return;
+    const key = makeEditKey(blockId, itemIndex);
+    skipNextBlurCommitRef.current = key;
+    pendingEditSelectionRef.current = {
+      editKey: key,
+      blockId,
+      itemIndex,
+      start,
+      end,
+    };
+    onToggleInlineStyle(blockId, start, end, prop, itemIndex, liveText);
+    setEditRenderRevisions((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }));
+  };
+
   const renderEditableTextProps = (
     currentText: string,
     onCommit: (next: string) => void,
-    options?: { splittableBlockId?: string; allowMultiline?: boolean }
+    options?: {
+      splittableBlockId?: string;
+      styleBlockId?: string;
+      styleItemIndex?: number;
+      allowMultiline?: boolean;
+    }
   ) =>
     toolMode === 'edit'
       ? {
           contentEditable: true,
           suppressContentEditableWarning: true,
           'data-editable': 'true',
+          'data-edit-key':
+            options?.styleBlockId || options?.splittableBlockId
+              ? makeEditKey(
+                  (options.styleBlockId ?? options.splittableBlockId)!,
+                  options.styleItemIndex
+                )
+              : undefined,
           onFocus: (e: React.FocusEvent<HTMLElement>) => {
             if (options?.splittableBlockId) {
               setFocusedEditBlockId(options.splittableBlockId);
@@ -510,14 +822,25 @@ export function PaperStage({
             }
           },
           onBlur: (e: React.FocusEvent<HTMLElement>) => {
+            const editKey =
+              options?.styleBlockId || options?.splittableBlockId
+                ? makeEditKey(
+                    (options.styleBlockId ?? options.splittableBlockId)!,
+                    options.styleItemIndex
+                  )
+                : null;
+            if (editKey && skipNextBlurCommitRef.current === editKey) {
+              return;
+            }
             const next = normalizeEditableText(e.currentTarget.textContent || '');
             if (options?.splittableBlockId) {
               setFocusedEditBlockId((prev) =>
                 prev === options.splittableBlockId ? null : prev
               );
-              if (focusedEditElRef.current === e.currentTarget) {
-                focusedEditElRef.current = null;
-              }
+            }
+            if (focusedEditElRef.current === e.currentTarget) {
+              focusedEditElRef.current = null;
+              setActiveEditSelection(null);
             }
             if (next !== currentText) {
               onCommit(next);
@@ -528,6 +851,23 @@ export function PaperStage({
               e.currentTarget.textContent = currentText;
               e.currentTarget.blur();
               return;
+            }
+            if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+              const lower = e.key.toLowerCase();
+              const targetBlockId = options?.styleBlockId ?? options?.splittableBlockId;
+              if ((lower === 'b' || lower === 'i') && targetBlockId) {
+                const sel = window.getSelection();
+                if (sel && !sel.isCollapsed) {
+                  e.preventDefault();
+                  applyInlineStyleFromEditEl(
+                    targetBlockId,
+                    e.currentTarget,
+                    lower === 'b' ? 'bold' : 'italic',
+                    options?.styleItemIndex
+                  );
+                  return;
+                }
+              }
             }
             if (
               (e.metaKey || e.ctrlKey) &&
@@ -547,7 +887,13 @@ export function PaperStage({
       : {};
 
   const fontFamilyCss = (choice: FontChoice | undefined) =>
-    choice === 'serif' ? 'var(--font-serif)' : choice === 'sans' ? 'var(--font-sans)' : undefined;
+    choice === 'serif'
+      ? 'var(--font-serif)'
+      : choice === 'sans'
+        ? 'var(--font-sans)'
+        : choice === 'mono'
+          ? 'var(--font-mono)'
+          : undefined;
 
   const resolvedHeadingFont: FontChoice =
     settings.headingFont === 'match' ? settings.fontFamily : settings.headingFont;
@@ -570,6 +916,11 @@ export function PaperStage({
     const isListEligible =
       block.type === 'paragraph' || block.type === 'blockquote' || block.type === 'list';
     const isMultiSelected = toolMode === 'format' && isListEligible && selectedFormatSet.has(block.id);
+    const isDraggingThis = toolMode === 'format' && draggedBlockId === block.id;
+    const activeDropPos =
+      toolMode === 'format' && dropTarget?.blockId === block.id && draggedBlockId !== block.id
+        ? dropTarget.position
+        : null;
 
     const deleteWrapperProps = {
       'data-block-id': block.id,
@@ -579,17 +930,107 @@ export function PaperStage({
         if (toolMode === 'delete') {
           handleBlockClick(e, block.id);
         } else if (toolMode === 'format') {
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+            return;
+          }
           if (isListEligible && (e.shiftKey || e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             e.stopPropagation();
             toggleBlockSelection(block.id, e.shiftKey);
             return;
           }
+          setPendingStyle(null);
           setActiveFormatBlockId((prev) => (prev === block.id ? null : block.id));
         }
       },
+      onDragOver:
+        toolMode === 'format' && draggedBlockId !== null
+          ? (e: React.DragEvent<HTMLElement>) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (draggedBlockId === block.id) {
+                if (dropTarget) setDropTarget(null);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              const position: 'before' | 'after' =
+                e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+              setDropTarget((prev) =>
+                prev && prev.blockId === block.id && prev.position === position
+                  ? prev
+                  : { blockId: block.id, position }
+              );
+            }
+          : undefined,
+      onDragLeave:
+        toolMode === 'format' && draggedBlockId !== null
+          ? (e: React.DragEvent<HTMLElement>) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setDropTarget((prev) => (prev?.blockId === block.id ? null : prev));
+              }
+            }
+          : undefined,
+      onDrop:
+        toolMode === 'format' && draggedBlockId !== null
+          ? (e: React.DragEvent<HTMLElement>) => {
+              e.preventDefault();
+              const sourceId = draggedBlockId || e.dataTransfer.getData('text/plain');
+              const rect = e.currentTarget.getBoundingClientRect();
+              const position: 'before' | 'after' =
+                e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+              if (sourceId && sourceId !== block.id) {
+                onReorderBlock(sourceId, block.id, position);
+              }
+              setDraggedBlockId(null);
+              setDropTarget(null);
+            }
+          : undefined,
       title: toolMode === 'delete' ? 'Click to remove this element' : undefined,
     };
+
+    const dragHandle =
+      toolMode === 'format' ? (
+        <button
+          type="button"
+          draggable
+          onClick={(e) => e.stopPropagation()}
+          onDragStart={(e) => {
+            e.stopPropagation();
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', block.id);
+            setDraggedBlockId(block.id);
+            setActiveFormatBlockId(null);
+          }}
+          onDragEnd={() => {
+            setDraggedBlockId(null);
+            setDropTarget(null);
+          }}
+          aria-label="Drag to reorder section"
+          title="Drag to reorder"
+          className={`no-print absolute ${
+            isListEligible ? '-left-10 sm:-left-11' : '-left-5 sm:-left-6'
+          } top-1 z-10 inline-flex h-5 w-4 sm:w-5 items-center justify-center rounded border transition-opacity cursor-grab active:cursor-grabbing ${
+            isDraggingThis
+              ? 'opacity-100 bg-[#252F2F] border-[#252F2F] text-[#d6dad6]'
+              : 'opacity-0 group-hover:opacity-100 bg-[#FCFDFB] border-[#52606E]/60 text-[#52606E] hover:bg-[#EDF0F0]'
+          }`}
+        >
+          <GripVertical className="h-3 w-3" />
+        </button>
+      ) : null;
+
+    const dropIndicator =
+      activeDropPos ? (
+        <div
+          aria-hidden="true"
+          className={`no-print pointer-events-none absolute left-0 right-0 z-30 h-0.5 rounded-full bg-[#252F2F] ${
+            activeDropPos === 'before' ? '-top-2' : '-bottom-2'
+          }`}
+        >
+          <span className="absolute -left-1 -top-[3px] h-2 w-2 rounded-full bg-[#252F2F]" />
+        </div>
+      ) : null;
 
     const selectCheckbox =
       toolMode === 'format' && isListEligible ? (
@@ -606,7 +1047,7 @@ export function PaperStage({
               ? 'Selected (Shift+click for range)'
               : 'Select block to number or list together (Shift+click for range)'
           }
-          className={`no-print absolute -left-5 sm:-left-7 top-1 z-10 inline-flex h-5 w-5 items-center justify-center rounded border transition-opacity cursor-pointer ${
+          className={`no-print absolute -left-5 sm:-left-6 top-1 z-10 inline-flex h-5 w-5 items-center justify-center rounded border transition-opacity cursor-pointer ${
             isMultiSelected
               ? 'opacity-100 bg-[#252F2F] border-[#252F2F] text-[#d6dad6]'
               : 'opacity-0 group-hover:opacity-100 bg-[#FCFDFB] border-[#52606E] text-transparent hover:bg-[#EDF0F0]'
@@ -651,6 +1092,12 @@ export function PaperStage({
           : block.type === 'table'
             ? 'sans'
             : settings.fontFamily;
+    const currentEffectiveBold = supportsFont
+      ? block.bold ?? block.type === 'heading'
+      : false;
+    const currentEffectiveItalic = supportsFont
+      ? block.italic ?? block.type === 'blockquote'
+      : false;
     const currentEffectiveAlign: TextAlignment =
       block.type === 'image'
         ? block.align ?? settings.imageAlignment
@@ -666,10 +1113,10 @@ export function PaperStage({
       }`;
 
     const formatBar =
-      toolMode === 'format' ? (
+      toolMode === 'format' && !draggedBlockId ? (
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`no-print absolute -top-7 right-0 z-20 max-w-[min(560px,92vw)] flex-wrap items-center gap-0.5 rounded border px-1 py-0.5 font-sans-ui text-[11px] shadow-md ${
+          className={`no-print absolute -top-7 right-0 z-20 max-w-[min(640px,92vw)] flex-wrap items-center gap-0.5 rounded border px-1 py-0.5 font-sans-ui text-[11px] shadow-md ${
             isFormatActive ? 'inline-flex' : 'hidden group-hover:inline-flex'
           }`}
           style={{
@@ -703,6 +1150,88 @@ export function PaperStage({
                 }`}
               >
                 Sans
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetBlockFont(block.id, block.font === 'mono' ? undefined : 'mono')}
+                title="Use Monospace (DM Mono)"
+                className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
+                  currentEffectiveFont === 'mono'
+                    ? 'bg-[#77817F] text-[#000000] font-medium'
+                    : 'text-[#d6dad6] hover:bg-[#393F3F]'
+                }`}
+              >
+                Mono
+              </button>
+              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
+              <button
+                type="button"
+                onClick={() => onToggleBlockBold(block.id)}
+                title={currentEffectiveBold ? 'Remove bold' : 'Bold'}
+                aria-label="Bold"
+                aria-pressed={currentEffectiveBold}
+                className={alignBtnClass(currentEffectiveBold)}
+              >
+                <Bold className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleBlockItalic(block.id)}
+                title={currentEffectiveItalic ? 'Remove italic' : 'Italic'}
+                aria-label="Italic"
+                aria-pressed={currentEffectiveItalic}
+                className={alignBtnClass(currentEffectiveItalic)}
+              >
+                <Italic className="h-3 w-3" />
+              </button>
+              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
+            </>
+          )}
+          {(block.type === 'paragraph' ||
+            block.type === 'blockquote' ||
+            block.type === 'heading') && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  onSetBlockHeading(
+                    block.id,
+                    block.type === 'heading' && block.level === 2 ? null : 2
+                  )
+                }
+                title={
+                  block.type === 'heading' && block.level === 2
+                    ? 'Convert heading back to body text'
+                    : 'Format as section heading'
+                }
+                className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
+                  block.type === 'heading' && block.level === 2
+                    ? 'bg-[#77817F] text-[#000000] font-medium'
+                    : 'text-[#d6dad6] hover:bg-[#393F3F]'
+                }`}
+              >
+                Heading
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onSetBlockHeading(
+                    block.id,
+                    block.type === 'heading' && block.level === 3 ? null : 3
+                  )
+                }
+                title={
+                  block.type === 'heading' && block.level === 3
+                    ? 'Convert subheading back to body text'
+                    : 'Format as subheading'
+                }
+                className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
+                  block.type === 'heading' && block.level === 3
+                    ? 'bg-[#77817F] text-[#000000] font-medium'
+                    : 'text-[#d6dad6] hover:bg-[#393F3F]'
+                }`}
+              >
+                Subheading
               </button>
               <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
             </>
@@ -943,6 +1472,31 @@ export function PaperStage({
         </div>
       ) : null;
 
+    const isSelInThisBlock =
+      toolMode === 'edit' &&
+      activeEditSelection !== null &&
+      activeEditSelection.blockId === block.id &&
+      activeEditSelection.itemIndex === undefined;
+    const editSelMarks = isSelInThisBlock ? stylesByBlock.get(block.id) || [] : [];
+    const editBoldActive = isSelInThisBlock
+      ? isRangeFullyStyled(
+          editSelMarks,
+          activeEditSelection.start,
+          activeEditSelection.end,
+          'bold',
+          currentEffectiveBold
+        )
+      : false;
+    const editItalicActive = isSelInThisBlock
+      ? isRangeFullyStyled(
+          editSelMarks,
+          activeEditSelection.start,
+          activeEditSelection.end,
+          'italic',
+          currentEffectiveItalic
+        )
+      : false;
+
     const editActionBar =
       toolMode === 'edit' &&
       focusedEditBlockId === block.id &&
@@ -950,13 +1504,48 @@ export function PaperStage({
         block.type === 'blockquote' ||
         block.type === 'heading') ? (
         <div
-          className="no-print absolute -top-7 right-0 z-20 inline-flex items-center gap-2 rounded border px-2 py-0.5 font-sans-ui text-[10px] shadow-md"
+          className="no-print absolute -top-7 right-0 z-20 inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 font-sans-ui text-[10px] shadow-md"
           style={{
             backgroundColor: '#252F2F',
             borderColor: '#393F3F',
             color: '#a6aea8',
           }}
         >
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() =>
+              applyInlineStyleFromEditEl(block.id, focusedEditElRef.current, 'bold')
+            }
+            title="Bold selected words (Ctrl/Cmd+B)"
+            aria-label="Bold selected words"
+            aria-pressed={editBoldActive}
+            className={`rounded p-0.5 transition-colors cursor-pointer ${
+              editBoldActive
+                ? 'bg-[#77817F] text-[#000000]'
+                : 'text-[#d6dad6] hover:bg-[#393F3F]'
+            }`}
+          >
+            <Bold className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() =>
+              applyInlineStyleFromEditEl(block.id, focusedEditElRef.current, 'italic')
+            }
+            title="Italicize selected words (Ctrl/Cmd+I)"
+            aria-label="Italicize selected words"
+            aria-pressed={editItalicActive}
+            className={`rounded p-0.5 transition-colors cursor-pointer ${
+              editItalicActive
+                ? 'bg-[#77817F] text-[#000000]'
+                : 'text-[#d6dad6] hover:bg-[#393F3F]'
+            }`}
+          >
+            <Italic className="h-3 w-3" />
+          </button>
+          <span aria-hidden="true" className="h-3 w-px bg-[#393F3F]" />
           <span className="hidden sm:inline whitespace-nowrap">
             Enter: line break · ⌘/Ctrl+Enter: split
           </span>
@@ -980,23 +1569,37 @@ export function PaperStage({
 
     if (block.type === 'heading') {
       const Tag = block.level === 2 ? 'h2' : block.level === 3 ? 'h3' : 'h4';
+      const blockStyles = stylesByBlock.get(block.id) || [];
+      const rev = editRenderRevisions[makeEditKey(block.id)] ?? 0;
       const sizeClass =
         block.level === 2
-          ? 'text-[1.45em] mt-8 mb-3 font-semibold leading-snug'
+          ? 'text-[1.45em] mt-8 mb-3 leading-snug'
           : block.level === 3
-            ? 'text-[1.2em] mt-6 mb-2 font-semibold leading-snug'
-            : 'text-[1.05em] mt-5 mb-2 font-semibold leading-snug';
+            ? 'text-[1.2em] mt-6 mb-2 leading-snug'
+            : 'text-[1.05em] mt-5 mb-2 leading-snug';
       return (
-        <div key={block.id} className="group relative" {...deleteWrapperProps}>
+        <div
+          key={block.id}
+          className={`group relative transition-opacity ${isDraggingThis ? 'opacity-40' : ''}`}
+          {...deleteWrapperProps}
+        >
+          {dropIndicator}
+          {dragHandle}
           {deleteHint}
           {formatBar}
           {editActionBar}
           <Tag
+            key={toolMode === 'edit' ? `edit-${block.id}-${rev}` : undefined}
             className={`${sizeClass} ${textAlignClass(currentEffectiveAlign)} tracking-tight whitespace-pre-wrap min-h-[1.3em]`}
+            data-styleable={toolMode === 'format' ? 'true' : undefined}
+            data-hl-block={block.id}
+            data-raw-text={block.text}
             style={{
               color: '#000000',
               textWrap: 'balance',
               fontFamily: fontFamilyCss(block.font ?? resolvedHeadingFont),
+              fontWeight: currentEffectiveBold ? 600 : 400,
+              fontStyle: currentEffectiveItalic ? 'italic' : 'normal',
             }}
             {...renderEditableTextProps(
               block.text,
@@ -1004,7 +1607,15 @@ export function PaperStage({
               { splittableBlockId: block.id }
             )}
           >
-            {block.text}
+            {renderStyledSegments(
+              block.text,
+              [],
+              blockStyles,
+              noteNumberById,
+              currentEffectiveBold,
+              currentEffectiveItalic,
+              600
+            )}
           </Tag>
         </div>
       );
@@ -1012,20 +1623,32 @@ export function PaperStage({
 
     if (block.type === 'paragraph') {
       const blockHighlights = highlightsByBlock.get(block.id) || [];
+      const blockStyles = stylesByBlock.get(block.id) || [];
+      const rev = editRenderRevisions[makeEditKey(block.id)] ?? 0;
       return (
-        <div key={block.id} className="group relative my-4" {...deleteWrapperProps}>
+        <div
+          key={block.id}
+          className={`group relative my-4 transition-opacity ${isDraggingThis ? 'opacity-40' : ''}`}
+          {...deleteWrapperProps}
+        >
+          {dropIndicator}
+          {dragHandle}
           {selectCheckbox}
           {deleteHint}
           {formatBar}
           {editActionBar}
           <p
+            key={toolMode === 'edit' ? `edit-${block.id}-${rev}` : undefined}
             className={`${textAlignClass(currentEffectiveAlign)} whitespace-pre-wrap min-h-[1.4em]`}
             data-highlightable={toolMode === 'highlight' ? 'true' : undefined}
+            data-styleable={toolMode === 'format' ? 'true' : undefined}
             data-hl-block={block.id}
             data-raw-text={block.text}
             style={{
               color: '#000000',
               fontFamily: fontFamilyCss(block.font),
+              fontWeight: currentEffectiveBold ? 700 : 400,
+              fontStyle: currentEffectiveItalic ? 'italic' : 'normal',
             }}
             {...renderEditableTextProps(
               block.text,
@@ -1033,9 +1656,14 @@ export function PaperStage({
               { splittableBlockId: block.id }
             )}
           >
-            {toolMode === 'edit'
-              ? block.text
-              : renderHighlightedSegments(block.text, blockHighlights, noteNumberById)}
+            {renderStyledSegments(
+              block.text,
+              toolMode === 'edit' ? [] : blockHighlights,
+              blockStyles,
+              noteNumberById,
+              currentEffectiveBold,
+              currentEffectiveItalic
+            )}
           </p>
         </div>
       );
@@ -1043,8 +1671,16 @@ export function PaperStage({
 
     if (block.type === 'blockquote') {
       const blockHighlights = highlightsByBlock.get(block.id) || [];
+      const blockStyles = stylesByBlock.get(block.id) || [];
+      const rev = editRenderRevisions[makeEditKey(block.id)] ?? 0;
       return (
-        <div key={block.id} className="group relative my-6 paper-quote" {...deleteWrapperProps}>
+        <div
+          key={block.id}
+          className={`group relative my-6 paper-quote transition-opacity ${isDraggingThis ? 'opacity-40' : ''}`}
+          {...deleteWrapperProps}
+        >
+          {dropIndicator}
+          {dragHandle}
           {selectCheckbox}
           {deleteHint}
           {formatBar}
@@ -1058,20 +1694,31 @@ export function PaperStage({
             }}
           >
             <p
+              key={toolMode === 'edit' ? `edit-${block.id}-${rev}` : undefined}
               data-highlightable={toolMode === 'highlight' ? 'true' : undefined}
+              data-styleable={toolMode === 'format' ? 'true' : undefined}
               data-hl-block={block.id}
               data-raw-text={block.text}
-              className="italic whitespace-pre-wrap min-h-[1.4em]"
-              style={{ color: '#000000' }}
+              className="whitespace-pre-wrap min-h-[1.4em]"
+              style={{
+                color: '#000000',
+                fontWeight: currentEffectiveBold ? 700 : 400,
+                fontStyle: currentEffectiveItalic ? 'italic' : 'normal',
+              }}
               {...renderEditableTextProps(
                 block.text,
                 (next) => onEditBlockText(block.id, next),
                 { splittableBlockId: block.id }
               )}
             >
-              {toolMode === 'edit'
-                ? block.text
-                : renderHighlightedSegments(block.text, blockHighlights, noteNumberById)}
+              {renderStyledSegments(
+                block.text,
+                toolMode === 'edit' ? [] : blockHighlights,
+                blockStyles,
+                noteNumberById,
+                currentEffectiveBold,
+                currentEffectiveItalic
+              )}
             </p>
             {(block.attribution || toolMode === 'edit') && (
               <footer
@@ -1079,6 +1726,8 @@ export function PaperStage({
                 style={{
                   color: '#52606E',
                   fontFamily: fontFamilyCss(settings.metaFont),
+                  fontWeight: 400,
+                  fontStyle: 'normal',
                 }}
                 {...renderEditableTextProps(block.attribution || '', (next) =>
                   onEditBlockAttribution(block.id, next)
@@ -1108,10 +1757,14 @@ export function PaperStage({
           style={{
             color: '#000000',
             fontFamily: fontFamilyCss(block.font),
+            fontWeight: currentEffectiveBold ? 700 : 400,
+            fontStyle: currentEffectiveItalic ? 'italic' : 'normal',
           }}
         >
           {block.items.map((item, idx) => {
             const itemHighlights = highlightsByBlock.get(`${block.id}:${idx}`) || [];
+            const itemStyles = stylesByBlock.get(`${block.id}:${idx}`) || [];
+            const itemRev = editRenderRevisions[makeEditKey(block.id, idx)] ?? 0;
             const itemJustify =
               currentEffectiveAlign === 'center'
                 ? 'justify-center'
@@ -1131,16 +1784,27 @@ export function PaperStage({
                   {customSymbol}
                 </span>
                 <span
+                  key={toolMode === 'edit' ? `edit-${block.id}-${idx}-${itemRev}` : undefined}
                   className="min-w-0 whitespace-pre-wrap"
                   data-highlightable={toolMode === 'highlight' ? 'true' : undefined}
+                  data-styleable={toolMode === 'format' ? 'true' : undefined}
                   data-hl-block={block.id}
                   data-hl-item={idx}
                   data-raw-text={item}
-                  {...renderEditableTextProps(item, (next) => onEditBlockText(block.id, next, idx))}
+                  {...renderEditableTextProps(
+                    item,
+                    (next) => onEditBlockText(block.id, next, idx),
+                    { styleBlockId: block.id, styleItemIndex: idx }
+                  )}
                 >
-                  {toolMode === 'edit'
-                    ? item
-                    : renderHighlightedSegments(item, itemHighlights, noteNumberById)}
+                  {renderStyledSegments(
+                    item,
+                    toolMode === 'edit' ? [] : itemHighlights,
+                    itemStyles,
+                    noteNumberById,
+                    currentEffectiveBold,
+                    currentEffectiveItalic
+                  )}
                 </span>
               </li>
             );
@@ -1155,23 +1819,41 @@ export function PaperStage({
           style={{
             color: '#000000',
             fontFamily: fontFamilyCss(block.font),
+            fontWeight: currentEffectiveBold ? 700 : 400,
+            fontStyle: currentEffectiveItalic ? 'italic' : 'normal',
           }}
         >
           {block.items.map((item, idx) => {
             const itemHighlights = highlightsByBlock.get(`${block.id}:${idx}`) || [];
+            const itemStyles = stylesByBlock.get(`${block.id}:${idx}`) || [];
+            const itemRev = editRenderRevisions[makeEditKey(block.id, idx)] ?? 0;
             return (
               <li
-                key={`${block.id}-item-${idx}`}
+                key={
+                  toolMode === 'edit'
+                    ? `${block.id}-item-${idx}-${itemRev}`
+                    : `${block.id}-item-${idx}`
+                }
                 className="whitespace-pre-wrap min-h-[1.35em]"
                 data-highlightable={toolMode === 'highlight' ? 'true' : undefined}
+                data-styleable={toolMode === 'format' ? 'true' : undefined}
                 data-hl-block={block.id}
                 data-hl-item={idx}
                 data-raw-text={item}
-                {...renderEditableTextProps(item, (next) => onEditBlockText(block.id, next, idx))}
+                {...renderEditableTextProps(
+                  item,
+                  (next) => onEditBlockText(block.id, next, idx),
+                  { styleBlockId: block.id, styleItemIndex: idx }
+                )}
               >
-                {toolMode === 'edit'
-                  ? item
-                  : renderHighlightedSegments(item, itemHighlights, noteNumberById)}
+                {renderStyledSegments(
+                  item,
+                  toolMode === 'edit' ? [] : itemHighlights,
+                  itemStyles,
+                  noteNumberById,
+                  currentEffectiveBold,
+                  currentEffectiveItalic
+                )}
               </li>
             );
           })}
@@ -1180,9 +1862,13 @@ export function PaperStage({
       return (
         <div
           key={block.id}
-          className={`group relative ${block.quoteStyle ? 'my-6 paper-quote' : 'my-4'}`}
+          className={`group relative ${block.quoteStyle ? 'my-6 paper-quote' : 'my-4'} transition-opacity ${
+            isDraggingThis ? 'opacity-40' : ''
+          }`}
           {...deleteWrapperProps}
         >
+          {dropIndicator}
+          {dragHandle}
           {selectCheckbox}
           {deleteHint}
           {formatBar}
@@ -1210,9 +1896,13 @@ export function PaperStage({
       return (
         <figure
           key={block.id}
-          className="group relative my-6 paper-figure"
+          className={`group relative my-6 paper-figure transition-opacity ${
+            isDraggingThis ? 'opacity-40' : ''
+          }`}
           {...deleteWrapperProps}
         >
+          {dropIndicator}
+          {dragHandle}
           {deleteHint}
           {formatBar}
           <ImageWithFallback
@@ -1242,14 +1932,22 @@ export function PaperStage({
       return (
         <div
           key={block.id}
-          className="group relative my-6 overflow-x-auto paper-table-wrap"
+          className={`group relative my-6 overflow-x-auto paper-table-wrap transition-opacity ${
+            isDraggingThis ? 'opacity-40' : ''
+          }`}
           {...deleteWrapperProps}
         >
+          {dropIndicator}
+          {dragHandle}
           {deleteHint}
           {formatBar}
           <table
             className="w-full border-collapse text-[0.86em]"
-            style={{ fontFamily: fontFamilyCss(block.font ?? 'sans') }}
+            style={{
+              fontFamily: fontFamilyCss(block.font ?? 'sans'),
+              fontWeight: currentEffectiveBold ? 700 : 400,
+              fontStyle: currentEffectiveItalic ? 'italic' : 'normal',
+            }}
           >
             {block.headers.length > 0 && (
               <thead>
@@ -1297,7 +1995,15 @@ export function PaperStage({
 
     if (block.type === 'code') {
       return (
-        <div key={block.id} className="group relative my-5 paper-code" {...deleteWrapperProps}>
+        <div
+          key={block.id}
+          className={`group relative my-5 paper-code transition-opacity ${
+            isDraggingThis ? 'opacity-40' : ''
+          }`}
+          {...deleteWrapperProps}
+        >
+          {dropIndicator}
+          {dragHandle}
           {deleteHint}
           {formatBar}
           <pre
@@ -1317,9 +2023,13 @@ export function PaperStage({
     return (
       <div
         key={block.id}
-        className="group relative my-4 py-3"
+        className={`group relative my-4 py-3 transition-opacity ${
+          isDraggingThis ? 'opacity-40' : ''
+        }`}
         {...deleteWrapperProps}
       >
+        {dropIndicator}
+        {dragHandle}
         {deleteHint}
         {formatBar}
         <hr className="border-0 border-t" style={{ borderColor: 'rgba(82, 96, 110, 0.35)' }} />
@@ -1346,6 +2056,125 @@ export function PaperStage({
                   : 'mode-highlight'
           }`}
         >
+          {/* Floating Inline Bold / Italic Selection Popover (Format mode) */}
+          {pendingStyle && toolMode === 'format' && (() => {
+            const key =
+              pendingStyle.itemIndex !== undefined
+                ? `${pendingStyle.blockId}:${pendingStyle.itemIndex}`
+                : pendingStyle.blockId;
+            const marks = stylesByBlock.get(key) || [];
+            const isBoldActive = isRangeFullyStyled(
+              marks,
+              pendingStyle.start,
+              pendingStyle.end,
+              'bold',
+              pendingStyle.baseBold
+            );
+            const isItalicActive = isRangeFullyStyled(
+              marks,
+              pendingStyle.start,
+              pendingStyle.end,
+              'italic',
+              pendingStyle.baseItalic
+            );
+            const hasOverride = marks.some(
+              (m) => m.end > pendingStyle.start && m.start < pendingStyle.end
+            );
+            const btnClass = (active: boolean) =>
+              `inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[#77817F] text-[#000000]'
+                  : 'text-[#d6dad6] hover:bg-[#393F3F]'
+              }`;
+            return (
+              <div
+                className="no-print absolute z-30 inline-flex items-center gap-1 rounded-md border px-1.5 py-1 shadow-xl font-sans-ui"
+                style={{
+                  top: pendingStyle.top,
+                  left: pendingStyle.left,
+                  backgroundColor: 'var(--sidebar)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--foreground)',
+                }}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseUp={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    onToggleInlineStyle(
+                      pendingStyle.blockId,
+                      pendingStyle.start,
+                      pendingStyle.end,
+                      'bold',
+                      pendingStyle.itemIndex
+                    )
+                  }
+                  title={isBoldActive ? 'Unbold selection' : 'Bold selection'}
+                  aria-label="Bold selected text"
+                  aria-pressed={isBoldActive}
+                  className={btnClass(isBoldActive)}
+                >
+                  <Bold className="h-3.5 w-3.5" />
+                  <span>Bold</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onToggleInlineStyle(
+                      pendingStyle.blockId,
+                      pendingStyle.start,
+                      pendingStyle.end,
+                      'italic',
+                      pendingStyle.itemIndex
+                    )
+                  }
+                  title={isItalicActive ? 'Remove italic from selection' : 'Italicize selection'}
+                  aria-label="Italicize selected text"
+                  aria-pressed={isItalicActive}
+                  className={btnClass(isItalicActive)}
+                >
+                  <Italic className="h-3.5 w-3.5" />
+                  <span>Italic</span>
+                </button>
+                {hasOverride && (
+                  <>
+                    <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[#393F3F]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearInlineStyle(
+                          pendingStyle.blockId,
+                          pendingStyle.start,
+                          pendingStyle.end,
+                          pendingStyle.itemIndex
+                        );
+                        setPendingStyle(null);
+                        window.getSelection()?.removeAllRanges();
+                      }}
+                      className="rounded px-1.5 py-1 text-[11px] text-[#a6aea8] transition-colors hover:bg-[#393F3F] hover:text-[#d6dad6] cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingStyle(null);
+                    window.getSelection()?.removeAllRanges();
+                  }}
+                  aria-label="Close selection toolbar"
+                  className="rounded p-1 hover:bg-[#393F3F] cursor-pointer"
+                  style={{ color: 'var(--muted-foreground)' }}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })()}
+
           {/* Floating Highlight + Note Popover */}
           {pending && (
             <div

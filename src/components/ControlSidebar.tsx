@@ -240,7 +240,7 @@ export function ControlSidebar({
           {toolMode === 'delete' && 'Click any paragraph, heading, image, or table on the page to remove it.'}
           {toolMode === 'edit' && 'Click any text to edit inline. Press Enter for line breaks or Ctrl/Cmd+Enter (or Split at cursor) to split into a new text box.'}
           {toolMode === 'highlight' && 'Select text inside a paragraph, quote, or list item to highlight and add a note.'}
-          {toolMode === 'format' && 'Hover or click any block to switch serif/sans, apply blockquote styling, or insert line separators. Select multiple text blocks with checkboxes or Shift+click to number them in sequence.'}
+          {toolMode === 'format' && 'Hover a block for whole-block serif/sans/mono, bold/italic, headings, quotes, or line separators. Drag across any word or phrase to bold or italicize just that selection, drag the left grip to reorder, or check multiple blocks to list them together.'}
         </p>
 
         <button
@@ -305,6 +305,7 @@ export function ControlSidebar({
             options={[
               { value: 'serif', label: 'Serif' },
               { value: 'sans', label: 'Sans' },
+              { value: 'mono', label: 'Mono' },
             ]}
           />
         </div>
@@ -321,6 +322,7 @@ export function ControlSidebar({
               { value: 'match', label: 'Match' },
               { value: 'serif', label: 'Serif' },
               { value: 'sans', label: 'Sans' },
+              { value: 'mono', label: 'Mono' },
             ]}
           />
         </div>
@@ -336,6 +338,7 @@ export function ControlSidebar({
             options={[
               { value: 'sans', label: 'Sans' },
               { value: 'serif', label: 'Serif' },
+              { value: 'mono', label: 'Mono' },
             ]}
           />
         </div>

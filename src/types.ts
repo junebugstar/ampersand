@@ -6,9 +6,9 @@ export type HighlightColor = 'mauve' | 'moss' | 'mist' | 'stone';
 
 export type NotesPlacement = 'margin' | 'footnotes' | 'hidden';
 
-export type FontChoice = 'serif' | 'sans';
+export type FontChoice = 'serif' | 'sans' | 'mono';
 
-export type HeadingFontChoice = 'match' | 'serif' | 'sans';
+export type HeadingFontChoice = 'match' | 'serif' | 'sans' | 'mono';
 
 export type LineSpacingChoice = 'compact' | 'normal' | 'relaxed';
 
@@ -41,6 +41,17 @@ export interface TextHighlight {
   note: string;
 }
 
+export interface TextStyleMark {
+  id: string;
+  blockId: string;
+  itemIndex?: number; // used for list items
+  start: number;
+  end: number;
+  quote: string;
+  bold?: boolean;
+  italic?: boolean;
+}
+
 export interface DocumentMetadata {
   title: string;
   author: string;
@@ -66,6 +77,8 @@ export interface HeadingBlock {
   level: 2 | 3 | 4;
   text: string;
   font?: FontChoice;
+  bold?: boolean;
+  italic?: boolean;
   align?: TextAlignment;
   hidden?: boolean;
 }
@@ -75,6 +88,8 @@ export interface ParagraphBlock {
   type: 'paragraph';
   text: string;
   font?: FontChoice;
+  bold?: boolean;
+  italic?: boolean;
   align?: TextAlignment;
   hidden?: boolean;
 }
@@ -85,6 +100,8 @@ export interface BlockquoteBlock {
   text: string;
   attribution?: string;
   font?: FontChoice;
+  bold?: boolean;
+  italic?: boolean;
   align?: TextAlignment;
   hidden?: boolean;
 }
@@ -96,6 +113,8 @@ export interface ListBlock {
   start?: number;
   items: string[];
   font?: FontChoice;
+  bold?: boolean;
+  italic?: boolean;
   align?: TextAlignment;
   quoteStyle?: boolean;
   bulletStyle?: ListBulletStyle;
@@ -120,6 +139,8 @@ export interface TableBlock {
   headers: string[];
   rows: string[][];
   font?: FontChoice;
+  bold?: boolean;
+  italic?: boolean;
   hidden?: boolean;
 }
 
@@ -155,6 +176,7 @@ export interface DocumentRecord {
   metadata: DocumentMetadata;
   blocks: ContentBlock[];
   highlights: TextHighlight[];
+  textStyles?: TextStyleMark[];
 }
 
 export interface StyleSettings {
@@ -197,6 +219,7 @@ export interface HistorySnapshot {
   metadata: DocumentMetadata;
   blocks: ContentBlock[];
   highlights: TextHighlight[];
+  textStyles?: TextStyleMark[];
 }
 
 export interface RecentDocEntry {

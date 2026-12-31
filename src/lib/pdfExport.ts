@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { buildStyledRuns } from './textRuns.ts';
 import { resolveUnicodeBullet } from './unicode.ts';
 import { HIGHLIGHT_SWATCHES } from '../types.ts';
 import type {
@@ -9,6 +10,7 @@ import type {
   StyleSettings,
   TextAlignment,
   TextHighlight,
+  TextStyleMark,
 } from '../types.ts';
 
 export function sanitizePdfBasename(title: string): string {
@@ -121,52 +123,49 @@ async function loadImageAsDataUrl(
   });
 }
 
-function pdfFontFor(choice: FontChoice): 'times' | 'helvetica' {
-  return choice === 'serif' ? 'times' : 'helvetica';
+function pdfFontFor(choice: FontChoice): 'times' | 'helvetica' | 'courier' {
+  if (choice === 'serif') return 'times';
+  if (choice === 'mono') return 'courier';
+  return 'helvetica';
+}
+
+function pdfFontStyleFor(bold: boolean, italic: boolean): 'normal' | 'italic' | 'bold' | 'bolditalic' {
+  if (bold && italic) return 'bolditalic';
+  if (bold) return 'bold';
+  if (italic) return 'italic';
+  return 'normal';
 }
 
 interface TextSegment {
   text: string;
   colorHex?: string;
   noteNum?: number;
+  fontStyle: 'normal' | 'italic' | 'bold' | 'bolditalic';
 }
 
 function buildSegments(
   rawText: string,
   highlights: TextHighlight[],
+  styleMarks: TextStyleMark[],
+  baseBold: boolean,
+  baseItalic: boolean,
   noteNumberById: Map<string, number>
 ): TextSegment[] {
-  if (!highlights.length) return [{ text: normalizeWinAnsi(rawText) }];
-  const sorted = [...highlights]
-    .filter((h) => h.end > h.start && h.start >= 0 && h.end <= rawText.length)
-    .sort((a, b) => a.start - b.start);
-  if (!sorted.length) return [{ text: normalizeWinAnsi(rawText) }];
-
-  const segments: TextSegment[] = [];
-  let cursor = 0;
-  for (const hl of sorted) {
-    if (hl.start < cursor) continue;
-    if (hl.start > cursor) {
-      segments.push({ text: normalizeWinAnsi(rawText.slice(cursor, hl.start)) });
-    }
-    const swatch = HIGHLIGHT_SWATCHES[hl.color];
-    segments.push({
-      text: normalizeWinAnsi(rawText.slice(hl.start, hl.end)),
-      colorHex: swatch?.hex,
-      noteNum: noteNumberById.get(hl.id),
-    });
-    cursor = hl.end;
-  }
-  if (cursor < rawText.length) {
-    segments.push({ text: normalizeWinAnsi(rawText.slice(cursor)) });
-  }
-  return segments;
+  const runs = buildStyledRuns(rawText, highlights, styleMarks, baseBold, baseItalic);
+  if (runs.length === 0) return [{ text: '', fontStyle: pdfFontStyleFor(baseBold, baseItalic) }];
+  return runs.map((run) => ({
+    text: normalizeWinAnsi(run.text),
+    colorHex: run.color ? HIGHLIGHT_SWATCHES[run.color]?.hex : undefined,
+    noteNum: run.noteHlId ? noteNumberById.get(run.noteHlId) : undefined,
+    fontStyle: pdfFontStyleFor(run.bold, run.italic),
+  }));
 }
 
 interface WrappedToken {
   text: string;
   colorHex?: string;
   noteNum?: number;
+  fontStyle: 'normal' | 'italic' | 'bold' | 'bolditalic';
   width: number;
 }
 
@@ -198,6 +197,15 @@ export async function exportDocumentToPdf(
     const list = highlightsByBlock.get(key) || [];
     list.push(hl);
     highlightsByBlock.set(key, list);
+  }
+
+  const stylesByBlock = new Map<string, TextStyleMark[]>();
+  for (const m of doc.textStyles ?? []) {
+    if (!visibleBlockIds.has(m.blockId)) continue;
+    const key = m.itemIndex !== undefined ? `${m.blockId}:${m.itemIndex}` : m.blockId;
+    const list = stylesByBlock.get(key) || [];
+    list.push(m);
+    stylesByBlock.set(key, list);
   }
 
   const showMarginNotes = settings.notesPlacement === 'margin' && notesWithText.length > 0;
@@ -244,16 +252,33 @@ export async function exportDocumentToPdf(
     colorRgb: [number, number, number],
     highlights: TextHighlight[] = [],
     leadingFactor = lineHeightFactor,
-    measureOnly = false
+    measureOnly = false,
+    styleMarks: TextStyleMark[] = []
   ): number => {
+    const baseBold = fontStyle === 'bold' || fontStyle === 'bolditalic';
+    const baseItalic = fontStyle === 'italic' || fontStyle === 'bolditalic';
     pdf.setFont(fontName, fontStyle);
     pdf.setFontSize(fontSizePt);
     const lineStep = fontSizePt * leadingFactor;
 
-    const segments = buildSegments(rawText, highlights, noteNumberById);
+    const segments = buildSegments(
+      rawText,
+      highlights,
+      styleMarks,
+      baseBold,
+      baseItalic,
+      noteNumberById
+    );
     // Split segments into explicit lines first so blank lines never collapse,
     // and keep consecutive/leading space runs intact within each line.
-    const explicitLines: Array<Array<{ text: string; colorHex?: string; noteNum?: number }>> = [[]];
+    const explicitLines: Array<
+      Array<{
+        text: string;
+        colorHex?: string;
+        noteNum?: number;
+        fontStyle: 'normal' | 'italic' | 'bold' | 'bolditalic';
+      }>
+    > = [[]];
     for (const seg of segments) {
       const subLines = seg.text.split('\n');
       subLines.forEach((sub, sIdx) => {
@@ -267,6 +292,7 @@ export async function exportDocumentToPdf(
             text: part,
             colorHex: seg.colorHex,
             noteNum: isVeryLast ? seg.noteNum : undefined,
+            fontStyle: seg.fontStyle,
           });
         });
       });
@@ -286,6 +312,8 @@ export async function exportDocumentToPdf(
         const isSpace = /^ +$/.test(tok.text);
         if (isSpace && justSoftWrapped && currentLine.length === 0) continue;
 
+        pdf.setFont(fontName, tok.fontStyle);
+        pdf.setFontSize(fontSizePt);
         const noteExtra = tok.noteNum !== undefined ? fontSizePt * 0.65 : 0;
         const w = pdf.getTextWidth(tok.text) + noteExtra;
 
@@ -302,9 +330,17 @@ export async function exportDocumentToPdf(
           chunks.forEach((c, cIdx) => {
             const cw = pdf.getTextWidth(c);
             if (cIdx < chunks.length - 1) {
-              lines.push([{ text: c, colorHex: tok.colorHex, width: cw }]);
+              lines.push([{ text: c, colorHex: tok.colorHex, fontStyle: tok.fontStyle, width: cw }]);
             } else {
-              currentLine = [{ text: c, colorHex: tok.colorHex, noteNum: tok.noteNum, width: cw + noteExtra }];
+              currentLine = [
+                {
+                  text: c,
+                  colorHex: tok.colorHex,
+                  noteNum: tok.noteNum,
+                  fontStyle: tok.fontStyle,
+                  width: cw + noteExtra,
+                },
+              ];
               currentLineWidth = cw + noteExtra;
             }
           });
@@ -312,7 +348,13 @@ export async function exportDocumentToPdf(
           continue;
         }
 
-        currentLine.push({ text: tok.text, colorHex: tok.colorHex, noteNum: tok.noteNum, width: w });
+        currentLine.push({
+          text: tok.text,
+          colorHex: tok.colorHex,
+          noteNum: tok.noteNum,
+          fontStyle: tok.fontStyle,
+          width: w,
+        });
         currentLineWidth += w;
         justSoftWrapped = false;
       }
@@ -338,7 +380,7 @@ export async function exportDocumentToPdf(
           pdf.setFillColor(r, g, b);
           pdf.rect(cursorX - 0.5, y + fontSizePt * 0.14, tok.width + 1, fontSizePt * 1.15, 'F');
         }
-        pdf.setFont(fontName, fontStyle);
+        pdf.setFont(fontName, tok.fontStyle);
         pdf.setFontSize(fontSizePt);
         pdf.setTextColor(colorRgb[0], colorRgb[1], colorRgb[2]);
         pdf.text(tok.text, cursorX, baselineY);
@@ -539,6 +581,8 @@ export async function exportDocumentToPdf(
   for (const block of visibleBlocks) {
     if (block.type === 'heading') {
       const headingFont = pdfFontFor(block.font ?? resolvedHeadingFont);
+      const headingStyle = pdfFontStyleFor(block.bold ?? true, block.italic ?? false);
+      const blockStyles = stylesByBlock.get(block.id) || [];
       const scale = block.level === 2 ? 1.4 : block.level === 3 ? 1.18 : 1.05;
       const align = block.align ?? settings.bodyAlignment;
       y += block.level === 2 ? 14 : 10;
@@ -548,12 +592,14 @@ export async function exportDocumentToPdf(
         marginX,
         contentWidth,
         headingFont,
-        'bold',
+        headingStyle,
         baseFontPt * scale,
         align,
         blackRgb,
         [],
-        1.25
+        1.25,
+        false,
+        blockStyles
       );
       y += 5;
       continue;
@@ -562,18 +608,23 @@ export async function exportDocumentToPdf(
     if (block.type === 'paragraph') {
       const align = block.align ?? settings.bodyAlignment;
       const font = pdfFontFor(block.font ?? settings.fontFamily);
+      const fontStyle = pdfFontStyleFor(block.bold ?? false, block.italic ?? false);
       const blockHighlights = highlightsByBlock.get(block.id) || [];
+      const blockStyles = stylesByBlock.get(block.id) || [];
       y += 3;
       drawRichText(
         block.text,
         marginX,
         contentWidth,
         font,
-        'normal',
+        fontStyle,
         baseFontPt,
         align,
         blackRgb,
-        blockHighlights
+        blockHighlights,
+        lineHeightFactor,
+        false,
+        blockStyles
       );
       flushMarginNotesForBlock(block.id);
       y += 6;
@@ -583,7 +634,9 @@ export async function exportDocumentToPdf(
     if (block.type === 'blockquote') {
       const align = block.align ?? settings.bodyAlignment;
       const font = pdfFontFor(block.font ?? settings.fontFamily);
+      const quoteStyle = pdfFontStyleFor(block.bold ?? false, block.italic ?? true);
       const blockHighlights = highlightsByBlock.get(block.id) || [];
+      const blockStyles = stylesByBlock.get(block.id) || [];
       const padX = 14;
       const padY = 10;
       const innerW = contentWidth - padX * 2;
@@ -592,13 +645,14 @@ export async function exportDocumentToPdf(
         marginX + padX,
         innerW,
         font,
-        'italic',
+        quoteStyle,
         baseFontPt,
         align,
         blackRgb,
         blockHighlights,
         lineHeightFactor,
-        true
+        true,
+        blockStyles
       );
       const attrH = block.attribution
         ? drawRichText(
@@ -628,11 +682,14 @@ export async function exportDocumentToPdf(
         marginX + padX,
         innerW,
         font,
-        'italic',
+        quoteStyle,
         baseFontPt,
         align,
         blackRgb,
-        blockHighlights
+        blockHighlights,
+        lineHeightFactor,
+        false,
+        blockStyles
       );
       if (block.attribution) {
         y += 6;
@@ -656,6 +713,7 @@ export async function exportDocumentToPdf(
 
     if (block.type === 'list') {
       const font = pdfFontFor(block.font ?? settings.fontFamily);
+      const listFontStyle = pdfFontStyleFor(block.bold ?? false, block.italic ?? false);
       const align = block.align ?? settings.bodyAlignment;
       const effectiveBulletStyle = block.bulletStyle ?? settings.listBulletStyle;
       const effectiveCode =
@@ -684,19 +742,21 @@ export async function exportDocumentToPdf(
         let estH = boxPadY * 2;
         block.items.forEach((item, idx) => {
           const itemHl = highlightsByBlock.get(`${block.id}:${idx}`) || [];
+          const itemStyles = stylesByBlock.get(`${block.id}:${idx}`) || [];
           estH +=
             drawRichText(
               item,
               marginX + boxPadX + itemIndent,
               contentWidth - boxPadX * 2 - itemIndent,
               font,
-              'normal',
+              listFontStyle,
               baseFontPt,
               align,
               blackRgb,
               itemHl,
               lineHeightFactor,
-              true
+              true,
+              itemStyles
             ) + 4;
         });
         ensureSpace(Math.min(estH, maxY - marginY));
@@ -713,6 +773,7 @@ export async function exportDocumentToPdf(
 
       block.items.forEach((item, idx) => {
         const itemHl = highlightsByBlock.get(`${block.id}:${idx}`) || [];
+        const itemStyles = stylesByBlock.get(`${block.id}:${idx}`) || [];
         const markerText = block.ordered
           ? `${startNum + idx}.`
           : customSymbol && isWinAnsiSafe(customSymbol)
@@ -733,13 +794,26 @@ export async function exportDocumentToPdf(
             customGlyph.sizePt
           );
         } else {
-          pdf.setFont(font, 'normal');
+          pdf.setFont(font, listFontStyle);
           pdf.setFontSize(baseFontPt);
           pdf.setTextColor(0, 0, 0);
           pdf.text(markerText, markerX, y + baseFontPt);
         }
 
-        drawRichText(item, textX, textMaxW, font, 'normal', baseFontPt, align, blackRgb, itemHl);
+        drawRichText(
+          item,
+          textX,
+          textMaxW,
+          font,
+          listFontStyle,
+          baseFontPt,
+          align,
+          blackRgb,
+          itemHl,
+          lineHeightFactor,
+          false,
+          itemStyles
+        );
         y += 4;
       });
 
@@ -798,6 +872,8 @@ export async function exportDocumentToPdf(
 
     if (block.type === 'table') {
       const tableFont = pdfFontFor(block.font ?? 'sans');
+      const tableBodyStyle = pdfFontStyleFor(block.bold ?? false, block.italic ?? false);
+      const tableHeaderStyle = pdfFontStyleFor(true, block.italic ?? false);
       const tableFontPt = baseFontPt * 0.84;
       const colCount = Math.max(
         block.headers.length,
@@ -813,7 +889,7 @@ export async function exportDocumentToPdf(
         let rowH = tableFontPt * 1.4 + cellPadY * 2;
         block.headers.forEach((h) => {
           const hMeas =
-            drawRichText(h, 0, colW - cellPadX * 2, tableFont, 'bold', tableFontPt, 'left', blackRgb, [], 1.35, true) +
+            drawRichText(h, 0, colW - cellPadX * 2, tableFont, tableHeaderStyle, tableFontPt, 'left', blackRgb, [], 1.35, true) +
             cellPadY * 2;
           if (hMeas > rowH) rowH = hMeas;
         });
@@ -826,7 +902,7 @@ export async function exportDocumentToPdf(
             marginX + ci * colW + cellPadX,
             colW - cellPadX * 2,
             tableFont,
-            'bold',
+            tableHeaderStyle,
             tableFontPt,
             'left',
             blackRgb,
@@ -842,7 +918,7 @@ export async function exportDocumentToPdf(
         let rowH = tableFontPt * 1.4 + cellPadY * 2;
         row.forEach((cell) => {
           const cMeas =
-            drawRichText(cell, 0, colW - cellPadX * 2, tableFont, 'normal', tableFontPt, 'left', blackRgb, [], 1.35, true) +
+            drawRichText(cell, 0, colW - cellPadX * 2, tableFont, tableBodyStyle, tableFontPt, 'left', blackRgb, [], 1.35, true) +
             cellPadY * 2;
           if (cMeas > rowH) rowH = cMeas;
         });
@@ -855,7 +931,7 @@ export async function exportDocumentToPdf(
             marginX + ci * colW + cellPadX,
             colW - cellPadX * 2,
             tableFont,
-            'normal',
+            tableBodyStyle,
             tableFontPt,
             'left',
             blackRgb,

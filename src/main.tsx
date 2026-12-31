@@ -4,6 +4,7 @@ import '@fontsource/libertinus-serif/400-italic.css';
 import '@fontsource/libertinus-serif/600.css';
 import '@fontsource/libertinus-serif/600-italic.css';
 import '@fontsource/libertinus-serif/700.css';
+import '@fontsource/libertinus-serif/700-italic.css';
 import '@fontsource/hanken-grotesk/400.css';
 import '@fontsource/hanken-grotesk/400-italic.css';
 import '@fontsource/hanken-grotesk/500.css';
@@ -11,7 +12,9 @@ import '@fontsource/hanken-grotesk/600.css';
 import '@fontsource/hanken-grotesk/700.css';
 import '@fontsource/hanken-grotesk/700-italic.css';
 import '@fontsource/dm-mono/400.css';
+import '@fontsource/dm-mono/400-italic.css';
 import '@fontsource/dm-mono/500.css';
+import '@fontsource/dm-mono/500-italic.css';
 import App from './App.tsx';
 import './index.css';
 
