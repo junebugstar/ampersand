@@ -10,7 +10,6 @@ import {
   looksLikeHtml,
   parseMarkdownOrTextToDocument,
 } from './lib/cleaner.ts';
-import { exportDocumentToPdf, sanitizePdfBasename } from './lib/pdfExport.ts';
 import { parsePdfFileToDocument } from './lib/pdfImport.ts';
 import { createSampleDocument } from './lib/sampleDoc.ts';
 import {
@@ -59,6 +58,16 @@ function makeSnapshot(doc: DocumentRecord): HistorySnapshot {
   };
 }
 
+function sanitizePdfBasename(title: string): string {
+  const cleaned = title
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '')
+    .slice(0, 120);
+  return cleaned || 'ampersand-document';
+}
+
 export default function App() {
   const [doc, setDoc] = useState<DocumentRecord | null>(null);
   const [past, setPast] = useState<HistorySnapshot[]>([]);
@@ -68,7 +77,6 @@ export default function App() {
   const [toolMode, setToolMode] = useState<ToolMode>('delete');
   const [activeHighlightColor, setActiveHighlightColor] = useState<HighlightColor>('moss');
   const [loading, setLoading] = useState(false);
-  const [savingPdf, setSavingPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
@@ -180,22 +188,6 @@ export default function App() {
     showToast('All removed sections restored.');
   }, [mutateDoc, showToast]);
 
-  const handleSavePdf = useCallback(async () => {
-    if (!doc || savingPdf) return;
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-    setSavingPdf(true);
-    try {
-      const filename = await exportDocumentToPdf(doc, settings);
-      showToast(`Saved ${filename}`);
-    } catch {
-      showToast('Could not generate PDF. Try using Print and selecting Save as PDF.');
-    } finally {
-      setSavingPdf(false);
-    }
-  }, [doc, savingPdf, settings, showToast]);
-
   const handlePrint = useCallback(() => {
     if (!doc) return;
     if (document.activeElement instanceof HTMLElement) {
@@ -232,14 +224,6 @@ export default function App() {
             target.isContentEditable)
       );
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-        if (doc) {
-          e.preventDefault();
-          void handleSavePdf();
-        }
-        return;
-      }
-
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'p') {
         if (doc) {
           e.preventDefault();
@@ -269,7 +253,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [doc, handlePrint, handleRedo, handleSavePdf, handleUndo]);
+  }, [doc, handlePrint, handleRedo, handleUndo]);
 
   const handleFetchUrl = useCallback(
     async (rawUrl: string) => {
@@ -1438,7 +1422,6 @@ export default function App() {
     >
       <TopBar
         hasDocument={Boolean(doc)}
-        savingPdf={savingPdf}
         onNewDocument={() => {
           setDoc(null);
           setError(null);
@@ -1446,7 +1429,6 @@ export default function App() {
         }}
         onLoadSample={handleLoadSample}
         onOpenShortcuts={() => setShortcutsOpen(true)}
-        onSavePdf={() => void handleSavePdf()}
         onPrint={handlePrint}
         onToggleMobileControls={
           doc ? () => setMobileControlsOpen((prev) => !prev) : undefined

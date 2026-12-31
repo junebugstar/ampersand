@@ -18,8 +18,7 @@ const SHORTCUT_ITEMS = [
   { keys: 'Ctrl / Cmd + B / I', action: 'Bold or italicize selected words (Edit/Format)' },
   { keys: 'Ctrl / Cmd + Z', action: 'Undo last change' },
   { keys: 'Ctrl / Cmd + Shift + Z', action: 'Redo change' },
-  { keys: 'Ctrl / Cmd + S', action: 'Save PDF directly (no print dialog)' },
-  { keys: 'Ctrl / Cmd + P', action: 'Open Print dialog' },
+  { keys: 'Ctrl / Cmd + P', action: 'Open Print / Save as PDF dialog' },
   { keys: 'Esc', action: 'Close popover or finish editing text' },
 ];
 

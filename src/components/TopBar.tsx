@@ -1,12 +1,10 @@
-import { Download, Printer, SlidersHorizontal } from 'lucide-react';
+import { Printer, SlidersHorizontal } from 'lucide-react';
 
 interface TopBarProps {
   hasDocument: boolean;
-  savingPdf?: boolean;
   onNewDocument: () => void;
   onLoadSample: () => void;
   onOpenShortcuts: () => void;
-  onSavePdf: () => void;
   onPrint: () => void;
   onToggleMobileControls?: () => void;
   mobileControlsOpen?: boolean;
@@ -14,11 +12,9 @@ interface TopBarProps {
 
 export function TopBar({
   hasDocument,
-  savingPdf,
   onNewDocument,
   onLoadSample,
   onOpenShortcuts,
-  onSavePdf,
   onPrint,
   onToggleMobileControls,
   mobileControlsOpen,
@@ -88,31 +84,17 @@ export function TopBar({
         </button>
       </nav>
 
-      {/* Zone 3: Separate Print and Save PDF actions */}
+      {/* Zone 3: Print / Save PDF action */}
       <div className="flex items-center gap-2 shrink-0">
         <button
           type="button"
           onClick={onPrint}
           disabled={!hasDocument}
-          title="Open browser print dialog (filename defaults to document title)"
-          className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border px-3 text-sm font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 hover:bg-[#393F3F]"
-          style={{
-            borderColor: 'var(--border)',
-            color: 'var(--foreground)',
-          }}
-        >
-          <Printer className="h-4 w-4" />
-          <span className="hidden sm:inline">Print</span>
-        </button>
-        <button
-          type="button"
-          onClick={onSavePdf}
-          disabled={!hasDocument || savingPdf}
-          title="Download directly as a PDF file without opening the print dialog"
+          title="Open print dialog to print or save as PDF with exact fonts"
           className="inline-flex h-9 items-center gap-2 whitespace-nowrap shrink-0 rounded-md px-4 text-sm font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 bg-[#77817F] text-[#000000] hover:bg-[#5E6467] hover:text-[#F4F6F4]"
         >
-          <Download className="h-4 w-4" />
-          <span>{savingPdf ? 'Saving…' : 'Save PDF'}</span>
+          <Printer className="h-4 w-4" />
+          <span>Print / Save PDF</span>
         </button>
       </div>
     </header>
